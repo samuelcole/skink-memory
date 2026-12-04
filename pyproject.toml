@@ -1,0 +1,40 @@
+[project]
+name = "skink-memory"
+version = "0.1.0"
+description = "Skink's reference memory MCP server, backed by HEAMS memory-system plugins."
+requires-python = ">=3.12.6"
+dependencies = [
+    "mcp>=1.5.0,<2",
+    "heams",
+    "heams-memory-milamem",
+    "heams-memory-example",
+    "pydantic>=2.12.5",
+]
+
+[project.scripts]
+skink-memory = "skink_memory.cli:main"
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.uv.sources]
+heams = { git = "https://github.com/milatechtransfer/heams", rev = "c09771f7978646e90580d974e90d92574eeba66e", subdirectory = "python_package" }
+heams-memory-milamem = { git = "https://github.com/milatechtransfer/heams", rev = "c09771f7978646e90580d974e90d92574eeba66e", subdirectory = "memory_plugins/heams_memory_milamem" }
+heams-memory-example = { git = "https://github.com/milatechtransfer/heams", rev = "c09771f7978646e90580d974e90d92574eeba66e", subdirectory = "memory_plugins/heams_memory_example" }
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "semantic: exercises real semantic recall with the local embedding model",
+]
