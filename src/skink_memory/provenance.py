@@ -32,6 +32,23 @@ def _validate_shape(value: Any) -> str | None:
     return None
 
 
+MAP_SOURCES = ("app_learned", "agent_saved", "community")
+
+
+def validate_map_provenance(value: Any) -> str | None:
+    """Returns a refusal reason, or None if `value` is provenance a map_put
+    call may store. `import` is reserved for the import command, as for
+    memories, so an imported map can never pass as one the app learned."""
+    if (
+        not isinstance(value, dict)
+        or value.get("source") not in MAP_SOURCES
+        or not isinstance(value.get("chat_id"), str)
+        or not isinstance(value.get("at"), str)
+    ):
+        return f"map_put requires provenance set by the app, with source one of {MAP_SOURCES}"
+    return None
+
+
 def import_provenance() -> dict[str, Any]:
     return {
         "source": "import",

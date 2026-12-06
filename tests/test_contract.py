@@ -22,11 +22,11 @@ def _provenance(**overrides):
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-async def test_tools_list_has_exactly_four_tools(tmp_path, backend):
+async def test_tools_list_has_the_four_memory_tools(tmp_path, backend):
     async with mcp_client(backend=backend, storage=tmp_path) as session:
         tools = await session.list_tools()
         names = {tool.name for tool in tools.tools}
-        assert names == {"retain", "recall", "delete", "consolidate"}
+        assert {"retain", "recall", "delete", "consolidate"} <= names
         for tool in tools.tools:
             assert tool.inputSchema.get("additionalProperties") is False
 

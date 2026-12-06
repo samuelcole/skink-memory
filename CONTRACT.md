@@ -54,11 +54,32 @@ Every `retain` call must carry provenance in the request's `_meta`, set by the a
 | `recall` | `query`: string, 1–1000 chars; `top_k`: integer 1–10, default 5 | `{ "memories": [{ "content": string, "provenance": <as above>, "score"?: number }] }` |
 | `delete` | `query`: string, 1–1000 chars | `{ "result": string }` |
 | `consolidate` | none | `{ "result": string }` |
+| `map_get`, `map_put`, `map_delete`, `map_list` | see [Agent maps](#agent-maps) | |
 
 - Every input schema sets `additionalProperties: false`.
 - Content over a limit is refused, not truncated.
 - Errors are `isError` results with a short message and no stack traces.
 - A client checks `tools/list` for all four tools before use, and treats the server as unavailable otherwise.
+
+## Agent maps
+
+How a site works, learned from the user's own browsing ([agent-maps.md](../agent-maps.md)), is personal like a memory, so the server keeps it beside memories. It isn't a memory: a map is never embedded, recalled or consolidated, so turn recall can't return one.
+
+These four tools are optional. A server without all four still meets this contract, and the app then keeps no maps. Like the others, only the app's main process calls them; the agent's recall-only endpoint never offers them, and pages reach nothing.
+
+| Tool | Arguments | Result (`structuredContent`) |
+| --- | --- | --- |
+| `map_get` | `origin` | `{ "map": <current map> \| null }` |
+| `map_put` | `origin`, `body`: the map as an object, at most 64,000 characters of JSON | `{ "stored": boolean }`: false when the body is unchanged |
+| `map_delete` | `origin` | `{ "deleted": boolean }` |
+| `map_list` | none | `{ "maps": [<current map>, ...] }` |
+
+- `origin` is a bare `http` or `https` origin, such as `https://example.com`, with no path. Anything else is refused.
+- A current map is `{ identifier, origin, revision, supersedes, created_at, provenance, body }`. `identifier` stays the same for an origin; each change gets a new `revision` that names the one it `supersedes`.
+- `map_put` needs provenance in the request's `_meta`, like `retain`: `{ "source", "chat_id", "at" }`, where `source` is `app_learned`, `agent_saved` or `community`. Any other source is refused, `import` included: that's reserved for an import command, so an imported map can never pass as one the app learned.
+- `map_delete` marks the current revision with `valid_until` instead of erasing it. A later `map_put` starts a new current revision.
+- The server keeps a site's last 20 revisions and drops older ones for good. An export of maps is lossless only over what's kept.
+- Storage: `<storage>/agent-maps/`, one JSON file per origin holding `{ identifier, origin, revisions }`, oldest revision first.
 
 ## Importing memories
 
