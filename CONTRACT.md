@@ -92,6 +92,28 @@ uv run --frozen --project distro/memory skink-memory import facts.md --to goose 
 
 `--to goose` appends the facts to `<dir>/skink-import.txt` in the format goose's built-in memory extension reads. That extension loads every global memory into its instructions at startup. Pass goose's real global memory directory (`~/.config/goose/memory` on macOS) only on purpose; there is no default.
 
+## Exporting and importing a whole store
+
+A MilaMem store moves between systems, losslessly, as an [Open Memory Protocol](https://github.com/The-AI-Disclosures-Project/Open-Memory-Protocol) bundle (editors' draft v0.6):
+
+```sh
+uv run --frozen --project distro/memory skink-memory export --storage <dir> [--out bundle.json]
+uv run --frozen --project distro/memory skink-memory import bundle.json --format omp --to milamem --storage <dir> [--embedding ...]
+```
+
+These are commands, never MCP tools, so neither the agent nor a page can reach them. Run them while the app isn't using that storage.
+
+- **What goes out:** a manifest and one OMP object per stored MilaMem record. Agent maps aren't exported yet. That covers deleted and superseded records, and the delete requests in MilaMem's raw log (`skink.raw_log`). Anything OMP doesn't define travels under `skink.*` keys. A store's `origin` is generated once and kept in `<dir>/skink-origin`.
+- **Delete is not erasure.** A deleted memory is exported with its content and `valid_until` set to when it was deleted. A replaced one is named by its successor's `supersedes` link. Neither is ever recalled, before or after a round trip.
+- **Nothing imported is trusted.** Every imported memory is recalled with `"source": "import"`, whatever the bundle claims. The object as it arrived is kept, so it exports again unchanged, with its `origin` and one `imported` provenance entry added. If an imported memory is later deleted or replaced here, its export says so under `skink.local`, so it stays retired after another round trip.
+- **Identity:** `origin` plus `identifier`. Apart from a tombstone (below), an import never changes a memory already here.
+  - The same content is reported `unchanged`, and different content is reported as a `conflict`.
+  - A memory that claims this store's `origin` but isn't here is `rejected`, unless the store is empty. That exception lets you restore a backup into the same directory after its store files are lost. Restore your own backup first: whatever is imported into an empty store first takes its place.
+  - A memory can retire itself, by `valid_until`, `skink.local` or its Skink status. A `supersedes` link retires another memory only when both are from the same import and the same origin. A link naming a different origin is ignored.
+- **Forgetting:** Skink never forgets anything itself. It honours another system's tombstones: the forgotten content is erased from that origin's records and from the embedding cache, and an older copy of the memory is `omitted` on later imports. A delete request this store made itself keeps its text. A tombstone can't forget a memory this store made.
+- **What's refused:** bodies that aren't `text/plain` or `text/markdown`, bodies over 4000 characters, and malformed fields (`provenance`, `links`, timestamps). Each is refused with a reason, never converted or truncated. A bundle that isn't an object with a `manifest` and a `memories` list is refused whole, and nothing changes.
+- **The receipt:** import prints one JSON line per memory, with `outcome` accepted, unchanged, conflict, rejected, omitted or forgotten.
+
 ## Choosing a backend
 
 The desktop app's `skinkMemory.backend` setting picks one memory system for new chats:
