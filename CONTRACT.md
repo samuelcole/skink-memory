@@ -59,6 +59,7 @@ Every `retain` call must carry provenance in the request's `_meta`, set by the a
 | `consolidate` | none | `{ "result": string }` |
 | `map_get`, `map_put`, `map_delete`, `map_list` | see [Agent maps](#agent-maps) | |
 
+- `recall` returns memories most relevant first. The app applies its own limits in that order, then shows the agent what's left newest first, by provenance `at`, so a later memory leads: a user overrides or retracts a memory by saying something newer. An imported memory is dated when it was imported.
 - Every input schema sets `additionalProperties: false`.
 - Content over a limit is refused, not truncated.
 - Errors are `isError` results with a short message and no stack traces.
