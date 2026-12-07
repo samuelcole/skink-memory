@@ -9,7 +9,9 @@ the delete requests in the raw log. A Skink delete is an invalidation
 Import never trusts what a bundle claims about itself. Every imported memory
 is recalled with `source: "import"`; the object as it arrived is kept under
 `skink/omp` so it re-exports unchanged, unknown fields included. A bundle can
-retire its own memories, never ones already here or from another origin."""
+retire its own memories, never ones already here or from another origin.
+
+Learned agent maps travel in the same bundle (omp_maps.py)."""
 
 from __future__ import annotations
 
@@ -31,7 +33,9 @@ from heams_memory_milamem.design.storage_type.repository import (
     save_raw_store,
 )
 
+from skink_memory.agent_maps import AgentMapStore
 from skink_memory.backends import DEFAULT_EMBEDDING, build_memory_system
+from skink_memory.omp_maps import export_maps, import_envelope, import_maps, is_map_object
 from skink_memory.provenance import PROVENANCE_META_KEY, import_provenance
 
 PROTOCOL_VERSION = "0.6"
@@ -79,6 +83,7 @@ def export_bundle(storage_dir: Path, *, now: datetime | None = None) -> dict[str
         memories.append(
             _export_record(record, raw_by_id.get(record.raw_source_id), links, identities, origin, exported_at)
         )
+    memories.extend(export_maps(AgentMapStore(storage_dir), origin, PROTOCOL_VERSION))
     used_raw_ids = {record.raw_source_id for record in canonical_store.records}
     raw_log = [
         record.metadata.get(RAW_LOG_META_KEY) or record.model_dump(mode="json")
@@ -195,9 +200,22 @@ def import_bundle(
     now = now or datetime.now(timezone.utc)
     local_origin = store_origin(storage_dir)
     raw_store, canonical_store = _load(storage_dir)
+    map_store = AgentMapStore(storage_dir)
+    restoring_into_empty_store = not canonical_store.records and not map_store.records()
     importer = _Importer(raw_store, canonical_store, local_origin, now)
 
-    receipt = [importer.import_object(obj, bundle_origin) for obj in memories]
+    receipt: list[dict[str, Any] | None] = [
+        None if is_map_object(obj) else importer.import_object(obj, bundle_origin) for obj in memories
+    ]
+    map_receipt = import_maps(
+        [(index, obj) for index, obj in enumerate(memories) if receipt[index] is None],
+        bundle_origin,
+        map_store,
+        local_origin=local_origin,
+        restoring_into_empty_store=restoring_into_empty_store,
+        now=now,
+    )
+    receipt = [entry if entry is not None else map_receipt[index] for index, entry in enumerate(receipt)]
     importer.apply_supersession()
     importer.record_imported_status()
     importer.queue_for_consolidation()
@@ -309,12 +327,7 @@ class _Importer:
         return {"outcome": "forgotten", "local_id": existing.id}
 
     def _envelope(self, obj: dict[str, Any]) -> dict[str, Any]:
-        envelope = {k: v for k, v in obj.items() if k not in ("body", "origin")}
-        envelope["provenance"] = [
-            *(obj.get("provenance") or []),
-            {"id": f"skink-memory:{self.local_origin}", "kind": "system", "contribution": "imported", "at": _iso(self.now)},
-        ]
-        return envelope
+        return import_envelope(obj, self.local_origin, self.now)
 
     def _create(
         self,

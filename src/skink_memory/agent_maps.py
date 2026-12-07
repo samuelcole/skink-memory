@@ -77,14 +77,26 @@ class AgentMapStore:
             "body": latest["body"],
         }
 
+    def records(self) -> list[dict[str, Any]]:
+        """Every site's whole record, revisions included, for export."""
+        if not self.dir.exists():
+            return []
+        return [json.loads(p.read_text()) for p in sorted(self.dir.glob("*.json"))]
+
+    def record(self, origin: str) -> dict[str, Any] | None:
+        return self._read(origin)
+
+    def restore(self, record: dict[str, Any]) -> None:
+        """Stores an imported site's record. The caller has checked the site has none here."""
+        record["revisions"] = record["revisions"][-MAX_REVISIONS:]
+        self._write(record)
+
     def get(self, origin: str) -> dict[str, Any] | None:
         record = self._read(origin)
         return self._current(record) if record else None
 
     def list(self) -> list[dict[str, Any]]:
-        if not self.dir.exists():
-            return []
-        current = (self._current(json.loads(p.read_text())) for p in sorted(self.dir.glob("*.json")))
+        current = (self._current(record) for record in self.records())
         return [m for m in current if m is not None]
 
     def put(self, origin: str, body: dict[str, Any], provenance: dict[str, Any]) -> bool:

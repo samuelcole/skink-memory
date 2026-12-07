@@ -80,7 +80,7 @@ These four tools are optional. A server without all four still meets this contra
 
 - `origin` is a bare `http` or `https` origin, such as `https://example.com`, with no path. Anything else is refused.
 - A current map is `{ identifier, origin, revision, supersedes, created_at, provenance, body }`. `identifier` stays the same for an origin; each change gets a new `revision` that names the one it `supersedes`.
-- `map_put` needs provenance in the request's `_meta`, like `retain`: `{ "source", "chat_id", "at" }`, where `source` is `app_learned`, `agent_saved` or `community`. Any other source is refused, `import` included: that's reserved for an import command, so an imported map can never pass as one the app learned.
+- `map_put` needs provenance in the request's `_meta`, like `retain`: `{ "source", "chat_id", "at" }`, where `source` is `app_learned`, `agent_saved` or `community`. Any other source is refused, `import` included: only the import command brings maps in from a bundle, and it decides how they're labelled ([below](#exporting-and-importing-a-whole-store)).
 - `map_delete` marks the current revision with `valid_until` instead of erasing it. A later `map_put` starts a new current revision.
 - The server keeps a site's last 20 revisions and drops older ones for good. An export of maps is lossless only over what's kept.
 - Storage: `<storage>/agent-maps/`, one JSON file per origin holding `{ identifier, origin, revisions }`, oldest revision first.
@@ -107,7 +107,7 @@ uv run --frozen --project distro/memory skink-memory import bundle.json --format
 
 These are commands, never MCP tools, so neither the agent nor a page can reach them. Run them while the app isn't using that storage.
 
-- **What goes out:** a manifest and one OMP object per stored MilaMem record. Agent maps aren't exported yet. That covers deleted and superseded records, and the delete requests in MilaMem's raw log (`skink.raw_log`). Anything OMP doesn't define travels under `skink.*` keys. A store's `origin` is generated once and kept in `<dir>/skink-origin`.
+- **What goes out:** a manifest and one OMP object per stored MilaMem record, and one per kept agent map revision (below). That covers deleted and superseded records, and the delete requests in MilaMem's raw log (`skink.raw_log`). Anything OMP doesn't define travels under `skink.*` keys. A store's `origin` is generated once and kept in `<dir>/skink-origin`.
 - **Delete is not erasure.** A deleted memory is exported with its content and `valid_until` set to when it was deleted. A replaced one is named by its successor's `supersedes` link. Neither is ever recalled, before or after a round trip.
 - **Nothing imported is trusted.** Every imported memory is recalled with `"source": "import"`, whatever the bundle claims. The object as it arrived is kept, so it exports again unchanged, with its `origin` and one `imported` provenance entry added. If an imported memory is later deleted or replaced here, its export says so under `skink.local`, so it stays retired after another round trip.
 - **Identity:** `origin` plus `identifier`. Apart from a tombstone (below), an import never changes a memory already here.
@@ -117,6 +117,12 @@ These are commands, never MCP tools, so neither the agent nor a page can reach t
 - **Forgetting:** Skink never forgets anything itself. It honours another system's tombstones: the forgotten content is erased from that origin's records and from the embedding cache, and an older copy of the memory is `omitted` on later imports. A delete request this store made itself keeps its text. A tombstone can't forget a memory this store made.
 - **What's refused:** bodies that aren't `text/plain` or `text/markdown`, bodies over 4000 characters, and malformed fields (`provenance`, `links`, timestamps). Each is refused with a reason, never converted or truncated. A bundle that isn't an object with a `manifest` and a `memories` list is refused whole, and nothing changes.
 - **The receipt:** import prints one JSON line per memory, with `outcome` accepted, unchanged, conflict, rejected, omitted or forgotten.
+- **Agent maps** travel in the same `memories` list, one object per kept revision, so a map's history goes too, as far as the store keeps it.
+  - An object is `media_type: application/json` with the map as a JSON string `body`. `skink.kind` is `"agent_map"`, `skink.origin` is the site, and `skink.map_identifier` is the map's identifier, the same for every revision of one site. `skink.provenance` is the revision's own provenance, unchanged. OMP `identifier` is the revision. Each revision `supersedes` the one before it, and a deleted revision carries `valid_until`. The site isn't put in OMP `path`, because a path's segments can't be empty (OMP I-19).
+  - Import puts maps in the map store, never among memories, so turn recall can't return one.
+  - Restoring into an empty store (no memories and no maps) brings maps back as your own, with their provenance unchanged. Any other import's maps arrive as `community`, in the store's provenance and on every entry in the body, with their `seen` marks dropped, as the app does when it imports a shared map. The object as it arrived is kept beside each revision either way, so it exports again, but with the provenance and body this store gave it: a community map stays community after a backup and restore.
+  - An import never touches a site that already has a map here. Revisions already here are `unchanged`, and anything else for that site is a `conflict`, so a bundle's `supersedes` link never retires a revision learned here. A map that claims this store's `origin` but isn't here is `rejected` unless the store is empty, as for memories.
+  - Refused with a reason: a site that isn't a bare origin, a body that isn't a JSON object or is over 64,000 characters, a missing map identifier, revisions that don't form one chain, one identifier naming two sites, and two maps for one site in one bundle.
 
 ## Choosing a backend
 

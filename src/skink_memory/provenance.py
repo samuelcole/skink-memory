@@ -54,8 +54,8 @@ MAP_SOURCES = ("app_learned", "agent_saved", "community")
 
 def validate_map_provenance(value: Any) -> str | None:
     """Returns a refusal reason, or None if `value` is provenance a map_put
-    call may store. `import` is reserved for the import command, as for
-    memories, so an imported map can never pass as one the app learned."""
+    call may store. `import` is refused: only the import command brings maps
+    in from a bundle, and it labels them itself (omp_maps.py)."""
     if (
         not isinstance(value, dict)
         or value.get("source") not in MAP_SOURCES
