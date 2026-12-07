@@ -5,18 +5,35 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
+from skink_memory.agent_maps import valid_origin
+
 PROVENANCE_META_KEY = "skink/provenance"
 REQUIRED_KEYS = ("source", "chat_id", "at", "site", "fragment")
 
 
+MCP_RETAIN_SOURCES = ("user_turn", "observed", "inferred")
+
+
 def validate_mcp_provenance(value: Any) -> str | None:
     """Returns a refusal reason, or None if `value` is provenance a retain call
-    reached over MCP may store. Over MCP, only `source: "user_turn"` is allowed."""
+    reached over MCP may store. Over MCP, only `source` in MCP_RETAIN_SOURCES is
+    allowed: `user_turn` for what the user typed, and `observed`/`inferred` for
+    what the app learned from the user's own browsing (SKK-57). All three are
+    app-set only: the agent's own endpoint offers `recall` alone, never
+    `retain` (distro/memory/CONTRACT.md), so a model can never claim one."""
     reason = _validate_shape(value)
     if reason is not None:
         return reason
-    if value["source"] != "user_turn":
-        return 'retain over MCP requires provenance source "user_turn"'
+    source = value["source"]
+    if source not in MCP_RETAIN_SOURCES:
+        return f"retain over MCP requires provenance source one of {MCP_RETAIN_SOURCES}"
+    if source in ("observed", "inferred"):
+        site = value.get("site")
+        if not isinstance(site, str) or not valid_origin(site):
+            return (
+                "observed/inferred provenance requires site to be a bare http(s) "
+                "origin, such as https://example.com"
+            )
     return None
 
 

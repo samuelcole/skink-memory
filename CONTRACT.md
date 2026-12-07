@@ -41,7 +41,10 @@ Every `retain` call must carry provenance in the request's `_meta`, set by the a
 }
 ```
 
-- Over MCP, `source` must be `user_turn`. Any other source, missing provenance or malformed provenance is refused with `isError` and nothing is stored.
+- Over MCP, `source` must be one of `user_turn`, `observed` or `inferred`. Any other source, missing provenance or malformed provenance is refused with `isError` and nothing is stored.
+  - `user_turn` is what the user typed.
+  - `observed` and `inferred` (SKK-57) are what the app learned from the user's own actions in the web pane, not from anything the agent did: `observed` is the app's own record of what ran; `inferred` is the agent's best guess, from that record, about what it says about the user. For both, `site` is the episode's main origin (a bare `http(s)` origin) rather than `null`.
+  - All three are app-set only: the agent's own MCP endpoint offers `recall` alone, never `retain` (see "Who calls it" above), so none of the three sources is ever reachable from a model or a page.
 - Memories loaded with the import command (below) carry `"source": "import"`, with `chat_id` set to `"import"` and `at` set to the import time. Import isn't an MCP tool, so neither the agent nor a page can reach it.
 - Provenance in tool arguments is ignored.
 - Recalled memories return their provenance unchanged.

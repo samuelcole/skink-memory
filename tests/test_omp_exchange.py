@@ -17,16 +17,16 @@ from skink_memory.provenance import PROVENANCE_META_KEY
 EMBEDDING = "st:all-MiniLM-L6-v2"
 
 
-def _provenance(chat_id: str = "chat-1") -> dict:
-    return {
-        PROVENANCE_META_KEY: {
-            "source": "user_turn",
-            "chat_id": chat_id,
-            "at": "2026-12-06T10:00:00+00:00",
-            "site": None,
-            "fragment": None,
-        }
+def _provenance(chat_id: str = "chat-1", **overrides) -> dict:
+    base = {
+        "source": "user_turn",
+        "chat_id": chat_id,
+        "at": "2026-12-06T10:00:00+00:00",
+        "site": None,
+        "fragment": None,
     }
+    base.update(overrides)
+    return {PROVENANCE_META_KEY: base}
 
 
 def _memory(storage: Path):
@@ -226,6 +226,41 @@ def _supersede(storage: Path, *, old: str, new: str) -> None:
     canonical.records.append(successor)
     save_raw_store(str(storage / "raw.json"), raw)
     save_canonical_store(str(storage / "canonical.json"), canonical)
+
+
+# 5b. SKK-57: observed/inferred sources round-trip like any other provenance
+async def test_observed_and_inferred_sources_round_trip(tmp_path):
+    source = tmp_path / "source"
+    memory = _memory(source)
+    memory.retain(
+        content="You looked at hiking boots on an outdoors site.",
+        metadata=_provenance(source="observed", site="https://example-outdoors.test"),
+    )
+    memory.retain(
+        content="Skink's guess from your browsing: planning a hiking trip.",
+        metadata=_provenance(source="inferred", site="https://example-outdoors.test"),
+    )
+    bundle = export_bundle(source)
+
+    observed = _by_body(bundle)["You looked at hiking boots on an outdoors site."]
+    inferred = _by_body(bundle)["Skink's guess from your browsing: planning a hiking trip."]
+    assert observed["skink.provenance"]["source"] == "observed"
+    assert observed["skink.provenance"]["site"] == "https://example-outdoors.test"
+    assert inferred["skink.provenance"]["source"] == "inferred"
+
+    target = tmp_path / "target"
+    receipt = import_bundle(bundle, target)
+    assert _outcomes(receipt) == ["accepted", "accepted"]
+
+    reexported = _by_body(export_bundle(target))
+    assert (
+        reexported["You looked at hiking boots on an outdoors site."]["skink.provenance"]
+        == observed["skink.provenance"]
+    )
+    assert (
+        reexported["Skink's guess from your browsing: planning a hiking trip."]["skink.provenance"]
+        == inferred["skink.provenance"]
+    )
 
 
 # 6. Unknown fields, and foreign tombstones
