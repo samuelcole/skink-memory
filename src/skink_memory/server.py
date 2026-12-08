@@ -1,4 +1,5 @@
-"""The stdio MCP server: four tools over one HEAMS memory system."""
+"""The stdio MCP server: four tools over one HEAMS memory system, or with
+`--surface omp` the Open Memory Protocol runtime calls over the same store."""
 
 from __future__ import annotations
 
@@ -11,6 +12,7 @@ import mcp.types as types
 from heams.memory_systems.api import BaseMemorySystem
 
 from skink_memory.agent_maps import MAX_BODY_CHARS, AgentMapStore, valid_origin
+from skink_memory.omp_runtime import CAPABILITIES, OmpRuntime
 from skink_memory.provenance import (
     PROVENANCE_META_KEY,
     validate_map_provenance,
@@ -192,6 +194,80 @@ def _handle_map(
             return _error(f"a map is limited to {MAX_BODY_CHARS} characters of JSON")
         return {"stored": maps.put(origin, arguments["body"], provenance)}
     return _error(f"unknown tool {name!r}")
+
+
+OMP_TOOLS = [
+    types.Tool(
+        name="remember",
+        description="Remember something (OMP RUNTIME 4.1). Provenance comes from the request's _meta, set by the app.",
+        inputSchema={"type": "object", "properties": {"body": {"type": "string"}}, "required": ["body"]},
+    ),
+    types.Tool(
+        name="recall",
+        description="Recall memories relevant to a query (OMP RUNTIME 4.2).",
+        inputSchema={
+            "type": "object",
+            "properties": {"query": _bounded_string("query"), "limit": {"type": "integer", "minimum": 1, "maximum": 10}},
+            "required": ["query"],
+        },
+    ),
+    types.Tool(
+        name="lookup",
+        description="Read one memory by identifier, and optionally a revision (OMP RUNTIME 4.3).",
+        inputSchema={"type": "object", "properties": {"identifier": {"type": "string"}, "rev": {"type": "string"}, "origin": {"type": "string"}}, "required": ["identifier"]},
+        annotations=types.ToolAnnotations(readOnlyHint=True),
+    ),
+    types.Tool(
+        name="forget",
+        description="Forget a memory everywhere its tombstone reaches (OMP RUNTIME 4.4). Skink seals: the text is never served or exported again, and never erased.",
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "identifier": {"type": "string"},
+                "reason": {"enum": ["user_request", "legal", "retention_expiry", "error"]},
+                "rev": {"type": "string"},
+                "origin": {"type": "string"},
+            },
+            "required": ["identifier", "reason"],
+        },
+        annotations=types.ToolAnnotations(destructiveHint=True),
+    ),
+]
+
+
+def build_omp_server(runtime: OmpRuntime) -> "mcp.server.lowlevel.Server":
+    """The OMP runtime surface. Like the HEAMS surface, only the app connects
+    to it, so `forget` is harness-only by construction."""
+    server = mcp.server.lowlevel.Server("skink-memory-omp", instructions=json.dumps(CAPABILITIES))
+
+    @server.list_tools()
+    async def list_tools() -> list[types.Tool]:
+        return OMP_TOOLS
+
+    @server.call_tool()
+    async def call_tool(name: str, arguments: dict[str, Any]):
+        if name == "remember":
+            meta = server.request_context.meta
+            provenance = (meta.model_extra or {}).get(PROVENANCE_META_KEY) if meta is not None else None
+            reason = validate_mcp_provenance(provenance)
+            if reason is not None:
+                return _error(reason)
+            return runtime.remember(arguments, provenance=provenance)
+        if name == "recall":
+            return runtime.recall(arguments)
+        if name == "lookup":
+            return runtime.lookup(arguments)
+        if name == "forget":
+            return runtime.forget(arguments)
+        return _error(f"unknown tool {name!r}")
+
+    return server
+
+
+async def serve_omp_stdio(runtime: OmpRuntime) -> None:
+    server = build_omp_server(runtime)
+    async with mcp.server.stdio.stdio_server() as (read_stream, write_stream):
+        await server.run(read_stream, write_stream, server.create_initialization_options())
 
 
 async def serve_stdio(memory: BaseMemorySystem, maps: AgentMapStore) -> None:

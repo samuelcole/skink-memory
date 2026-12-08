@@ -84,9 +84,9 @@ def test_a_site_learned_twice_exports_as_one_map_with_a_supersedes_link(tmp_path
 
 
 def test_export_lists_the_json_media_type_only_when_there_are_maps(tmp_path):
-    assert "application/json" not in export_bundle(tmp_path / "empty")["manifest"]["media_types"]
+    assert "application/json" not in export_bundle(tmp_path / "empty")["media_types"]
     _learn_twice(tmp_path / "maps")
-    assert "application/json" in export_bundle(tmp_path / "maps")["manifest"]["media_types"]
+    assert "application/json" in export_bundle(tmp_path / "maps")["media_types"]
 
 
 def test_a_learned_map_comes_back_unchanged_and_as_your_own(tmp_path):
@@ -209,7 +209,7 @@ def test_a_map_claiming_this_store_that_it_never_made_is_rejected(tmp_path):
     _learn_twice(source)
     AgentMapStore(target).put(NEWS, _map("Headlines"), _provenance())
     bundle = export_bundle(source)
-    bundle["manifest"]["origin"] = export_bundle(target)["manifest"]["origin"]
+    bundle["origin"] = export_bundle(target)["origin"]
 
     receipt = import_bundle(bundle, target, embedding=EMBEDDING)
 
@@ -224,7 +224,7 @@ def test_malformed_map_objects_are_rejected_with_a_reason(tmp_path):
     first, second = _map_objects(good)
 
     def receipt_for(*objects):
-        bundle = {"manifest": copy.deepcopy(good["manifest"]), "memories": list(objects)}
+        bundle = {**copy.deepcopy({k: v for k, v in good.items() if k not in ("tombstones", "memories")}), "memories": list(objects)}
         return import_bundle(bundle, tmp_path / f"t{len(list(tmp_path.iterdir()))}", embedding=EMBEDDING)
 
     bad_origin = {**first, "skink.origin": "https://shop.example/path"}

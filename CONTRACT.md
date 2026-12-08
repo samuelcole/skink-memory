@@ -98,31 +98,45 @@ uv run --frozen --project distro/memory skink-memory import facts.md --to goose 
 
 ## Exporting and importing a whole store
 
-A MilaMem store moves between systems, losslessly, as an [Open Memory Protocol](https://github.com/The-AI-Disclosures-Project/Open-Memory-Protocol) bundle (editors' draft v0.6):
+A MilaMem store moves between systems, losslessly, as an [Open Memory Protocol](https://github.com/The-AI-Disclosures-Project/Open-Memory-Protocol) export (SPEC.md v0.6.1):
 
 ```sh
-uv run --frozen --project distro/memory skink-memory export --storage <dir> [--out bundle.json]
-uv run --frozen --project distro/memory skink-memory import bundle.json --format omp --to milamem --storage <dir> [--embedding ...]
+uv run --frozen --project distro/memory skink-memory export --storage <dir> [--out export.json | --bundle <dir>]
+uv run --frozen --project distro/memory skink-memory import <export.json | bundle dir | .tar | .zip> --format omp --to milamem --storage <dir> [--embedding ...]
 ```
 
 These are commands, never MCP tools, so neither the agent nor a page can reach them. Run them while the app isn't using that storage.
 
-- **What goes out:** a manifest and one OMP object per stored MilaMem record, and one per kept agent map revision (below). That covers deleted and superseded records, and the delete requests in MilaMem's raw log (`skink.raw_log`). Anything OMP doesn't define travels under `skink.*` keys. A store's `origin` is generated once and kept in `<dir>/skink-origin`.
+- **What goes out:** the inline form by default: manifest fields at the top level, then `tombstones`, then `memories`. `--bundle` writes the bundle form instead: `manifest.json` plus `tombstones.jsonl` and `memories.jsonl`, each listed in `files` with its count and SHA-256 checksum. There's one memory object per stored MilaMem record that isn't sealed (below), and one per kept agent map revision. That covers deleted and superseded records, and the delete requests in MilaMem's raw log (`skink.raw_log`). Anything OMP doesn't define travels under `skink.*` keys. A store's `origin` is generated once and kept in `<dir>/skink-origin`.
+- **Identifiers and revisions:** every memory has a lowercase RFC 9562 `identifier` (MilaMem's hex record id, hyphenated) and a `rev`, a hash over the identifier, its parent revisions and its text, so it's the same in every export. An imported memory keeps its `identifier` and `rev`; one that arrives without `rev` gets one minted the same way. An export holding more than one revision of a memory declares `selection: history`.
 - **Delete is not erasure.** A deleted memory is exported with its content and `valid_until` set to when it was deleted. A replaced one is named by its successor's `supersedes` link. Neither is ever recalled, before or after a round trip.
 - **Nothing imported is trusted.** Every imported memory is recalled with `"source": "import"`, whatever the bundle claims. The object as it arrived is kept, so it exports again unchanged, with its `origin` and one `imported` provenance entry added. If an imported memory is later deleted or replaced here, its export says so under `skink.local`, so it stays retired after another round trip.
-- **Identity:** `origin` plus `identifier`. Apart from a tombstone (below), an import never changes a memory already here.
-  - The same content is reported `unchanged`, and different content is reported as a `conflict`.
+- **Identity:** `origin` plus `identifier` names a memory, and `rev` one revision of it. Apart from a tombstone (below), an import never changes a revision already here.
+  - A revision already held is reported `unchanged`. A revision whose `supersedes` links or `ancestors` name the one held replaces it as the memory's head. A revision of a held memory that's neither newer nor older is kept beside it and reported as a `conflict`: both stay, as SPEC 3.3.1 requires, until a revision names both.
   - A memory that claims this store's `origin` but isn't here is `rejected`, unless the store is empty. That exception lets you restore a backup into the same directory after its store files are lost. Restore your own backup first: whatever is imported into an empty store first takes its place.
   - A memory can retire itself, by `valid_until`, `skink.local` or its Skink status. A `supersedes` link retires another memory only when both are from the same import and the same origin. A link naming a different origin is ignored.
-- **Forgetting:** Skink never forgets anything itself. It honours another system's tombstones: the forgotten content is erased from that origin's records and from the embedding cache, and an older copy of the memory is `omitted` on later imports. A delete request this store made itself keeps its text. A tombstone can't forget a memory this store made.
-- **What's refused:** bodies that aren't `text/plain` or `text/markdown`, bodies over 4000 characters, and malformed fields (`provenance`, `links`, timestamps). Each is refused with a reason, never converted or truncated. A bundle that isn't an object with a `manifest` and a `memories` list is refused whole, and nothing changes.
-- **The receipt:** import prints one JSON line per memory, with `outcome` accepted, unchanged, conflict, rejected, omitted or forgotten.
+- **Forgetting seals; it never erases.** A tombstone, from another system's `tombstones` list, a v0.6 `tombstone: true` object, or this store's own runtime `forget` (below), covers a memory or one revision of it. What it covers is never recalled, looked up or exported again, and a copy of it is `omitted` on every later import. The tombstone itself goes out in every later export. The text stays in the store's files: deleting the `skink-memory` directory is still the only way to remove it. SPEC 3.3.4 requires content to be unretrievable "from the store or its exports"; Skink meets that for everything the store serves, and the difference is a question for the working group. Tombstones are applied before memories, so an export that holds both never brings a forgotten memory back. Imported tombstones can't forget a memory this store made, except when they're this store's own, restored into an empty store.
+- **What's refused:** bodies that aren't `text/plain` or `text/markdown`, bodies over 4000 characters, and malformed fields (`provenance`, `links`, timestamps). Each is refused with a reason, never converted or truncated. An export that isn't an inline object with an `origin` and a `memories` list (or Skink's earlier `{manifest, memories}` shape), and a bundle whose files are missing, fail their checksum or count, or have paths that leave the bundle, are refused whole, and nothing changes.
+- **The receipt:** import prints one JSON line per tombstone and then per memory, with `outcome` accepted, unchanged, conflict, rejected, omitted or forgotten.
 - **Agent maps** travel in the same `memories` list, one object per kept revision, so a map's history goes too, as far as the store keeps it.
   - An object is `media_type: application/json` with the map as a JSON string `body`. `skink.kind` is `"agent_map"`, `skink.origin` is the site, and `skink.map_identifier` is the map's identifier, the same for every revision of one site. `skink.provenance` is the revision's own provenance, unchanged. OMP `identifier` is the revision. Each revision `supersedes` the one before it, and a deleted revision carries `valid_until`. The site isn't put in OMP `path`, because a path's segments can't be empty (OMP I-19).
   - Import puts maps in the map store, never among memories, so turn recall can't return one.
   - Restoring into an empty store (no memories and no maps) brings maps back as your own, with their provenance unchanged. Any other import's maps arrive as `community`, in the store's provenance and on every entry in the body, with their `seen` marks dropped, as the app does when it imports a shared map. The object as it arrived is kept beside each revision either way, so it exports again, but with the provenance and body this store gave it: a community map stays community after a backup and restore.
   - An import never touches a site that already has a map here. Revisions already here are `unchanged`, and anything else for that site is a `conflict`, so a bundle's `supersedes` link never retires a revision learned here. A map that claims this store's `origin` but isn't here is `rejected` unless the store is empty, as for memories.
   - Refused with a reason: a site that isn't a bare origin, a body that isn't a JSON object or is over 64,000 characters, a missing map identifier, revisions that don't form one chain, one identifier naming two sites, and two maps for one site in one bundle.
+
+## The Open Memory Protocol runtime
+
+`skink-memory --surface omp` (MilaMem only) serves the [runtime calls](https://github.com/The-AI-Disclosures-Project/Open-Memory-Protocol/blob/main/RUNTIME.md) of RUNTIME.md v0.1 over the same store, instead of the four HEAMS tools. It's for harnesses and other OMP clients; Skink's app keeps the HEAMS surface, and the agent's own endpoint still offers `recall` alone. `skink-memory info` prints its capability declaration, which is also the server's instructions.
+
+| Call | What Skink does |
+| --- | --- |
+| `remember` | Needs the same app-set provenance in `_meta` as `retain`. Fields the system sets (`scope`, `provenance`, `rev`, `risk` and the like) are ignored and named in `receipt.ignored`, as are `provenance_hint` and `space`. With `identifier` and `supersedes` it writes a revision: `updated`, or `branched` with every head and a conflict id. Writes don't go through MilaMem's duplicate check or consolidation judge, so the outcome is the receiving rule's. Bodies are `text/plain` or `text/markdown`, up to 4000 characters. |
+| `recall` | MilaMem's ranking, narrowed by `tags`, `path_prefix`, `created_after`/`created_before` and `valid_at`. Only current heads, at most 10. |
+| `lookup` | A memory's heads, or the revision `rev` names. Sealed revisions are `not_found`. |
+| `forget` | Seals (above) and writes a tombstone with `contribution: forgot` for the user. Forgetting a head never makes an older revision current again. Declared `harness-only`: only the app connects to this server. |
+
+`idempotency_key` is kept for a week, in `<dir>/omp-idempotency.json`. `observe` and `decorate` aren't calls here: Skink's app does both itself, by storing what you type and recalling before each turn (see [memory.md](../memory.md)).
 
 ## Choosing a backend
 

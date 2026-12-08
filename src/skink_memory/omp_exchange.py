@@ -1,24 +1,39 @@
 """Lossless export and import of a MilaMem store as Open Memory Protocol
-objects (OMP v0.6 editors' draft). CLI-only, never an MCP tool.
+exports (SPEC.md v0.6.1). CLI-only, never an MCP tool.
 
 Export reads MilaMem's raw and canonical stores directly, so it carries
 everything recall can't reach: deleted and superseded records, lineage and
 the delete requests in the raw log. A Skink delete is an invalidation
 (`valid_until`), never an OMP forget, so deleted memories keep their content.
 
-Import never trusts what a bundle claims about itself. Every imported memory
-is recalled with `source: "import"`; the object as it arrived is kept under
-`skink/omp` so it re-exports unchanged, unknown fields included. A bundle can
-retire its own memories, never ones already here or from another origin.
+Every exported memory has an RFC 9562 `identifier` and a `rev`. A MilaMem
+record is one revision: its `rev` is a hash over its identifier and text, so
+it's the same in every export. An imported memory keeps the `rev` it came
+with, or gets one minted the same way (SPEC 3.3.1).
 
-Learned agent maps travel in the same bundle (omp_maps.py)."""
+Import never trusts what an export claims about itself. Every imported
+memory is recalled with `source: "import"`; the object as it arrived is kept
+under `skink/omp` so it re-exports unchanged, unknown fields included. An
+export can retire its own memories, never ones already here or from another
+origin. Revisions of one memory are ordered by their `supersedes` links and
+`ancestors`; concurrent revisions are both kept, as SPEC 3.3.1 requires.
+
+Tombstones are sealed, never erased. A revision a tombstone covers keeps its
+text on disk, but it's deleted for recall, never exported, and an older copy
+can't bring it back; the export carries the tombstone instead (SPEC 3.3.4).
+
+Learned agent maps travel in the same export (omp_maps.py)."""
 
 from __future__ import annotations
 
+import hashlib
+import io
 import json
+import tarfile
 import uuid
+import zipfile
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from heams_memory_milamem.design.storage_type.canonical_projection import (
@@ -38,20 +53,27 @@ from skink_memory.backends import DEFAULT_EMBEDDING, build_memory_system
 from skink_memory.omp_maps import export_maps, import_envelope, import_maps, is_map_object
 from skink_memory.provenance import PROVENANCE_META_KEY, import_provenance
 
-PROTOCOL_VERSION = "0.6"
+PROTOCOL_VERSION = "0.6.1"
 OMP_META_KEY = "skink/omp"
 RAW_LOG_META_KEY = "skink/omp_raw"
 RAW_LOG_ORIGIN_META_KEY = "skink/omp_raw_origin"
+REVISION_META_KEY = "skink/omp_revision"
+FIELDS_META_KEY = "skink/omp_fields"
+TOMBSTONES_META_KEY = "skink/omp_tombstones"
 LOCAL_STATE_KEY = "skink.local"
 ORIGIN_FILE = "skink-origin"
 TEXT_MEDIA_TYPES = ("text/plain", "text/markdown")
 MAX_BODY_CHARS = 4000
 STORE_SCHEMA_VERSION = 1
 RETIRED_STATUSES = ("deleted", "superseded")
+TOMBSTONE_FIELDS = ("identifier", "rev", "origin", "checksum", "forgotten_at", "reason", "provenance")
+TOMBSTONE_REASONS = ("user_request", "legal", "retention_expiry", "error")
+# Names identifiers for MilaMem records whose id isn't a UUID, stably.
+IDENTIFIER_NAMESPACE = uuid.UUID("5c1b7a4e-8f0d-4d6a-9b3e-2a7c1f4e9d10")
 
 
 class BundleError(ValueError):
-    """The bundle as a whole isn't an OMP bundle; nothing was imported."""
+    """The export as a whole isn't an OMP export; nothing was imported."""
 
 
 def store_origin(storage_dir: Path) -> str:
@@ -65,53 +87,192 @@ def store_origin(storage_dir: Path) -> str:
     return origin
 
 
+def omp_identifier(record_id: str) -> str:
+    """MilaMem mints `uuid4().hex`; OMP wants the lowercase RFC 9562 form."""
+    try:
+        return str(uuid.UUID(record_id))
+    except ValueError:
+        return str(uuid.uuid5(IDENTIFIER_NAMESPACE, record_id))
+
+
+def mint_rev(identifier: str, parents: list[str], body: str) -> str:
+    """A hash over the revision and its parents (SPEC 3.3.1)."""
+    return hashlib.sha256("\n".join([identifier, *sorted(parents), body]).encode()).hexdigest()[:16]
+
+
+def _parents(obj: dict[str, Any]) -> list[str]:
+    return [
+        link["rev"]
+        for link in obj.get("links") or []
+        if isinstance(link, dict)
+        and link.get("rel") == "supersedes"
+        and link.get("target") == obj.get("identifier")
+        and isinstance(link.get("rev"), str)
+    ]
+
+
+def _older_revs(obj: dict[str, Any]) -> set[str]:
+    ancestors = obj.get("ancestors")
+    return {*_parents(obj), *(a for a in ancestors if isinstance(a, str))} if isinstance(ancestors, list) else set(_parents(obj))
+
+
+def _identity(record: CanonicalMemoryRecord, local_origin: str) -> tuple[str, str, str]:
+    """(origin, identifier, rev) of the revision a record holds. A revision
+    written through the runtime (omp_runtime.py) names its memory and parents."""
+    revision = record.metadata.get(REVISION_META_KEY)
+    if revision is not None:
+        return (revision["origin"], revision["identifier"], mint_rev(revision["identifier"], revision["parents"], record.content))
+    imported = record.metadata.get(OMP_META_KEY)
+    if imported is None:
+        identifier = omp_identifier(record.id)
+        return (local_origin, identifier, mint_rev(identifier, [], record.content))
+    obj = imported["object"]
+    rev = obj.get("rev") or mint_rev(obj["identifier"], _parents(obj), record.content)
+    return (imported["origin"], obj["identifier"], rev)
+
+
+def _is_placeholder(record: CanonicalMemoryRecord) -> bool:
+    """A record that only holds tombstones for a memory never held here."""
+    imported = record.metadata.get(OMP_META_KEY)
+    return imported is not None and (imported.get("placeholder") is True or imported["object"].get("tombstone") is True)
+
+
+def _tombstones_of(record: CanonicalMemoryRecord) -> list[dict[str, Any]]:
+    """Tombstones held on a record: imported ones, and this store's own
+    forgets (omp_runtime.py)."""
+    tombstones = list(record.metadata.get(TOMBSTONES_META_KEY) or [])
+    imported = record.metadata.get(OMP_META_KEY)
+    if imported is None:
+        return tombstones
+    tombstones += imported.get("tombstones") or []
+    if imported["object"].get("tombstone") is True:
+        tombstones.append(_legacy_tombstone(imported["object"], imported["origin"]))
+    return tombstones
+
+
+def _legacy_tombstone(obj: dict[str, Any], origin: str) -> dict[str, Any]:
+    """A v0.6 `tombstone: true` object as a v0.6.1 tombstone record, minus
+    this store's own import trace and anything taken from content."""
+    tombstone = {key: obj[key] for key in TOMBSTONE_FIELDS if key in obj}
+    tombstone["origin"] = origin
+    provenance = [e for e in tombstone.get("provenance") or [] if isinstance(e, dict) and e.get("contribution") != "imported"]
+    if provenance:
+        tombstone["provenance"] = provenance
+    else:
+        tombstone.pop("provenance", None)
+    return tombstone
+
+
+def _covers(tombstones: list[dict[str, Any]], rev: str) -> bool:
+    return any(t.get("rev") in (None, rev) for t in tombstones)
+
+
+def _tombstone_index(records: list[CanonicalMemoryRecord], local_origin: str) -> dict[tuple[str, str], list[dict[str, Any]]]:
+    index: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for record in records:
+        tombstones = _tombstones_of(record)
+        if tombstones:
+            origin, identifier, _ = _identity(record, local_origin)
+            index.setdefault((origin, identifier), []).extend(tombstones)
+    return index
+
+
+def _sealed(record: CanonicalMemoryRecord, local_origin: str, tombstones: dict[tuple[str, str], list[dict[str, Any]]]) -> bool:
+    origin, identifier, rev = _identity(record, local_origin)
+    return not _is_placeholder(record) and _covers(tombstones.get((origin, identifier), []), rev)
+
+
+# Export
+
+
 def export_bundle(storage_dir: Path, *, now: datetime | None = None) -> dict[str, Any]:
+    """The store as an inline-form export (SPEC 4.1): manifest fields at the
+    top level, then `tombstones`, then `memories`."""
     exported_at = _iso(now or datetime.now(timezone.utc))
     origin = store_origin(storage_dir)
     raw_store, canonical_store = _load(storage_dir)
+    records = canonical_store.records
     raw_by_id = {record.id: record for record in raw_store.records}
-    identities = {record.id: _identity(record, origin) for record in canonical_store.records}
+    identities = {record.id: _identity(record, origin) for record in records}
+    tombstones = _tombstone_index(records, origin)
+    sealed = [record for record in records if _sealed(record, origin, tombstones)]
 
     superseded_by_successor: dict[str, list[str]] = {}
-    for record in canonical_store.records:
-        if record.superseded_by and OMP_META_KEY not in record.metadata:
+    for record in records:
+        successor = identities.get(record.superseded_by or "")
+        if successor and OMP_META_KEY not in record.metadata and successor[:2] != identities[record.id][:2]:
             superseded_by_successor.setdefault(record.superseded_by, []).append(record.id)
 
+    parents_by_rev = {
+        identities[record.id]: record.metadata[REVISION_META_KEY]["parents"]
+        for record in records
+        if REVISION_META_KEY in record.metadata
+    }
+    sealed_ids = {record.id for record in sealed}
     memories = []
-    for record in canonical_store.records:
+    for record in records:
+        if _is_placeholder(record) or record.id in sealed_ids:
+            continue
         links = [_link(identities[old], origin) for old in superseded_by_successor.get(record.id, [])]
-        memories.append(
-            _export_record(record, raw_by_id.get(record.raw_source_id), links, identities, origin, exported_at)
-        )
-    memories.extend(export_maps(AgentMapStore(storage_dir), origin, PROTOCOL_VERSION))
-    used_raw_ids = {record.raw_source_id for record in canonical_store.records}
+        obj = _export_record(record, raw_by_id.get(record.raw_source_id), links, identities, origin, exported_at)
+        if identities[record.id] in parents_by_rev:
+            obj["ancestors"] = _ancestors(identities[record.id], parents_by_rev)
+        memories.append(obj)
+    for obj in export_maps(AgentMapStore(storage_dir), origin, PROTOCOL_VERSION):
+        obj.setdefault("rev", mint_rev(obj["identifier"], [], obj["body"]))
+        memories.append(obj)
+
+    used_raw_ids = {record.raw_source_id for record in records}
+    sealed_text = {(identities[record.id][0], record.content) for record in sealed}
     raw_log = [
         record.metadata.get(RAW_LOG_META_KEY) or record.model_dump(mode="json")
         for record in raw_store.records
         if record.id not in used_raw_ids
+        and (record.metadata.get(RAW_LOG_ORIGIN_META_KEY), record.content) not in sealed_text
     ]
-    manifest = {
+
+    revisions_per_memory: dict[tuple[str, str], int] = {}
+    for obj in memories:
+        key = (obj.get("origin", origin), obj["identifier"])
+        revisions_per_memory[key] = revisions_per_memory.get(key, 0) + 1
+
+    exported_tombstones: list[dict[str, Any]] = []
+    for tombstone_list in tombstones.values():
+        for tombstone in tombstone_list:
+            entry = {k: v for k, v in tombstone.items() if not (k == "origin" and v == origin)}
+            if entry not in exported_tombstones:
+                exported_tombstones.append(entry)
+
+    return {
         "protocol_version": PROTOCOL_VERSION,
         "profiles": ["minimal"],
         "origin": origin,
         "exported_at": exported_at,
-        "selection": "snapshot",
+        "selection": "history" if any(n > 1 for n in revisions_per_memory.values()) else "snapshot",
         "intent": "copy",
         "media_types": sorted({obj["media_type"] for obj in memories if isinstance(obj.get("media_type"), str)}),
         "skink.raw_log": raw_log,
         "skink.pending_consolidation_ids": list(canonical_store.pending_consolidation_ids),
+        "tombstones": exported_tombstones,
+        "memories": memories,
     }
-    return {"manifest": manifest, "memories": memories}
 
 
-def _identity(record: CanonicalMemoryRecord, local_origin: str) -> tuple[str, str]:
-    imported = record.metadata.get(OMP_META_KEY)
-    if imported is None:
-        return (local_origin, record.id)
-    return (imported["origin"], imported["object"]["identifier"])
+def _ancestors(identity: tuple[str, str, str], parents_by_rev: dict[tuple[str, str, str], list[str]]) -> list[str]:
+    """The revs reachable through `supersedes`, nearest first (RUNTIME 3.2)."""
+    origin, identifier, _ = identity
+    result: list[str] = []
+    frontier = list(parents_by_rev[identity])
+    while frontier:
+        rev = frontier.pop(0)
+        if rev in result:
+            continue
+        result.append(rev)
+        frontier += parents_by_rev.get((origin, identifier, rev), [])
+    return result
 
 
-def _link(identity: tuple[str, str], local_origin: str) -> dict[str, str]:
+def _link(identity: tuple[str, str, str], local_origin: str) -> dict[str, str]:
     link = {"target": identity[1], "rel": "supersedes"}
     if identity[0] != local_origin:
         link["origin"] = identity[0]
@@ -122,13 +283,14 @@ def _export_record(
     record: CanonicalMemoryRecord,
     raw: RawMemoryRecord | None,
     links: list[dict[str, str]],
-    identities: dict[str, tuple[str, str]],
+    identities: dict[str, tuple[str, str, str]],
     origin: str,
     exported_at: str,
 ) -> dict[str, Any]:
     imported = record.metadata.get(OMP_META_KEY)
-    if imported is not None:
+    if imported is not None and REVISION_META_KEY not in record.metadata:
         obj = {**imported["object"], "body": record.content}
+        obj.setdefault("rev", identities[record.id][2])
         if imported["origin"] != origin:
             obj["origin"] = imported["origin"]
         if record.status != imported.get("imported_status", "active"):
@@ -138,15 +300,24 @@ def _export_record(
         return obj
 
     provenance = record.metadata.get(PROVENANCE_META_KEY) or {}
+    fields = record.metadata.get(FIELDS_META_KEY) or {}
     obj: dict[str, Any] = {
-        "identifier": record.id,
+        "identifier": identities[record.id][1],
+        "rev": identities[record.id][2],
         "protocol_version": PROTOCOL_VERSION,
         "media_type": "text/plain",
         "created_at": provenance.get("at") or exported_at,
+        **fields,
         "body": record.content,
     }
+    if identities[record.id][0] != origin:
+        obj["origin"] = identities[record.id][0]
     if record.status == "deleted":
         obj["valid_until"] = _iso_from_timestamp(record.deleted_at)
+    revision = record.metadata.get(REVISION_META_KEY)
+    if revision is not None:
+        links = [{"target": revision["identifier"], "rel": "supersedes", "rev": parent} for parent in revision["parents"]] + links
+    links = [*(fields.get("links") or []), *links]
     if links:
         obj["links"] = links
     obj["skink.provenance"] = provenance or None
@@ -157,7 +328,7 @@ def _export_record(
     return obj
 
 
-def _local_state(record: CanonicalMemoryRecord, identities: dict[str, tuple[str, str]]) -> dict[str, Any]:
+def _local_state(record: CanonicalMemoryRecord, identities: dict[str, tuple[str, str, str]]) -> dict[str, Any]:
     """What happened here to an imported memory, so a later import of this
     export retires it again. It can only ever retire the memory it's on."""
     state: dict[str, Any] = {"status": record.status}
@@ -169,6 +340,143 @@ def _local_state(record: CanonicalMemoryRecord, identities: dict[str, tuple[str,
     return state
 
 
+# The bundle form (SPEC 4.1)
+
+
+def write_bundle_dir(export: dict[str, Any], directory: Path) -> None:
+    """Writes an inline export as a bundle directory: `manifest.json` plus
+    one JSON Lines file each for tombstones and memories."""
+    directory.mkdir(parents=True, exist_ok=True)
+    manifest = {k: v for k, v in export.items() if k not in ("tombstones", "memories")}
+    files = []
+    for kind in ("tombstones", "memories"):
+        data = "".join(json.dumps(record, ensure_ascii=False) + "\n" for record in export.get(kind, [])).encode()
+        (directory / f"{kind}.jsonl").write_bytes(data)
+        files.append({"path": f"{kind}.jsonl", "kind": kind, "count": len(export.get(kind, [])), "checksum": _sha256(data)})
+    manifest["files"] = files
+    (directory / "manifest.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def read_bundle(path: Path) -> dict[str, Any]:
+    """Reads an export in any form SPEC 4.1 allows (an inline JSON file, a
+    bundle directory, or a `.tar` or `.zip` of one) as one inline export.
+    Raises BundleError if it can't."""
+    if path.is_dir():
+        return _read_files(lambda name: _read_dir_file(path, name))
+    if tarfile.is_tarfile(path):
+        with tarfile.open(path) as archive:
+            members = {m.name: m for m in archive.getmembers() if m.isfile()}
+            return _read_files(_archive_reader(members, lambda m: archive.extractfile(m).read()))
+    if zipfile.is_zipfile(path):
+        with zipfile.ZipFile(path) as archive:
+            members = {name: name for name in archive.namelist() if not name.endswith("/")}
+            return _read_files(_archive_reader(members, archive.read))
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError) as error:
+        raise BundleError(f"not JSON: {error}") from None
+
+
+def _safe_name(name: str) -> str:
+    parts = PurePosixPath(name).parts
+    if not parts or name.startswith("/") or ".." in parts:
+        raise BundleError(f"the file path {name!r} leaves the bundle")
+    return "/".join(parts)
+
+
+def _read_dir_file(directory: Path, name: str) -> bytes:
+    target = (directory / _safe_name(name)).resolve()
+    if directory.resolve() not in target.parents:
+        raise BundleError(f"the file path {name!r} leaves the bundle")
+    if not target.is_file():
+        raise BundleError(f"the bundle has no file {name!r}")
+    return target.read_bytes()
+
+
+def _archive_reader(members: dict[str, Any], read):
+    manifests = sorted((name for name in members if PurePosixPath(name).name == "manifest.json"), key=len)
+    if not manifests:
+        raise BundleError("the archive has no manifest.json")
+    base = PurePosixPath(manifests[0]).parent
+
+    def reader(name: str) -> bytes:
+        relative = name if name == "manifest.json" else _safe_name(name)
+        full = str(base / relative) if str(base) != "." else relative
+        if full not in members:
+            raise BundleError(f"the bundle has no file {name!r}")
+        return read(members[full])
+
+    return reader
+
+
+def _read_files(read) -> dict[str, Any]:
+    try:
+        manifest = json.loads(read("manifest.json"))
+    except (json.JSONDecodeError, UnicodeDecodeError) as error:
+        raise BundleError(f"manifest.json isn't JSON: {error}") from None
+    files = manifest.get("files") if isinstance(manifest, dict) else None
+    if not isinstance(files, list):
+        raise BundleError("a bundle's manifest lists its record files in `files`")
+    export = {k: v for k, v in manifest.items() if k != "files"}
+    export["tombstones"], export["memories"] = [], []
+    for entry in files:
+        if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
+            raise BundleError("every entry in `files` needs a string `path`")
+        if entry.get("kind") == "references":
+            continue
+        if entry.get("kind") not in ("tombstones", "memories"):
+            raise BundleError(f"unknown file kind {entry.get('kind')!r}")
+        data = read(entry["path"])
+        checksum = entry.get("checksum")
+        if isinstance(checksum, str) and checksum.startswith("sha256:") and checksum != _sha256(data):
+            raise BundleError(f"{entry['path']} fails its checksum")
+        records = []
+        for number, line in enumerate(data.decode("utf-8").splitlines(), start=1):
+            if line.strip():
+                try:
+                    records.append(json.loads(line))
+                except json.JSONDecodeError:
+                    raise BundleError(f"{entry['path']} line {number} isn't JSON") from None
+        if isinstance(entry.get("count"), int) and entry["count"] != len(records):
+            raise BundleError(f"{entry['path']} has {len(records)} records, not the {entry['count']} its manifest says")
+        export[entry["kind"]].extend(records)
+    return export
+
+
+def _sha256(data: bytes) -> str:
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+# Import
+
+
+def _parse_export(bundle: Any) -> tuple[dict[str, Any], list[Any], list[Any]]:
+    """The manifest, tombstones and memories of an inline export, or of
+    Skink's earlier `{manifest, memories}` shape."""
+    if not isinstance(bundle, dict):
+        raise BundleError("an export is a JSON object")
+    if "manifest" in bundle:
+        manifest = bundle["manifest"]
+        if not isinstance(manifest, dict):
+            raise BundleError("`manifest` must be an object")
+    else:
+        manifest = {k: v for k, v in bundle.items() if k not in ("tombstones", "memories")}
+        if not isinstance(manifest.get("origin"), str):
+            raise BundleError("an export's manifest needs a string `origin`")
+    if "memories" not in bundle:
+        raise BundleError("an export needs `memories`")
+    memories, tombstones = bundle["memories"], bundle.get("tombstones", [])
+    if not isinstance(memories, list):
+        raise BundleError("`memories` must be a list")
+    if not isinstance(tombstones, list):
+        raise BundleError("`tombstones` must be a list")
+    if manifest.get("origin") is not None and not isinstance(manifest.get("origin"), str):
+        raise BundleError("the manifest's `origin` must be a string")
+    if not isinstance(manifest.get("skink.raw_log", []), list):
+        raise BundleError("`skink.raw_log` must be a list")
+    return manifest, tombstones, memories
+
+
 def import_bundle(
     bundle: Any,
     storage_dir: Path,
@@ -176,34 +484,22 @@ def import_bundle(
     embedding: str = DEFAULT_EMBEDDING,
     now: datetime | None = None,
 ) -> list[dict[str, Any]]:
-    """Imports an OMP bundle into a MilaMem store and returns a receipt: one
-    entry per memory with `outcome` accepted, unchanged, conflict, rejected,
-    omitted (forgotten at its origin) or forgotten. Raises BundleError,
-    changing nothing, if the bundle as a whole is malformed."""
-    if not isinstance(bundle, dict):
-        raise BundleError("a bundle is a JSON object with `manifest` and `memories`")
-    if "manifest" not in bundle or "memories" not in bundle:
-        raise BundleError("a bundle needs both `manifest` and `memories`")
-    manifest = bundle["manifest"]
-    memories = bundle["memories"]
-    if not isinstance(manifest, dict):
-        raise BundleError("`manifest` must be an object")
-    if not isinstance(memories, list):
-        raise BundleError("`memories` must be a list")
+    """Imports an OMP export into a MilaMem store and returns a receipt: one
+    entry per tombstone, then one per memory, with `outcome` accepted,
+    unchanged, conflict, rejected, omitted (forgotten at its origin) or
+    forgotten. Raises BundleError, changing nothing, if the export as a
+    whole is malformed."""
+    manifest, tombstones, memories = _parse_export(bundle)
     bundle_origin = manifest.get("origin")
-    if bundle_origin is not None and not isinstance(bundle_origin, str):
-        raise BundleError("the manifest's `origin` must be a string")
-    raw_log = manifest.get("skink.raw_log", [])
-    if not isinstance(raw_log, list):
-        raise BundleError("`skink.raw_log` must be a list")
 
     now = now or datetime.now(timezone.utc)
     local_origin = store_origin(storage_dir)
     raw_store, canonical_store = _load(storage_dir)
     map_store = AgentMapStore(storage_dir)
     restoring_into_empty_store = not canonical_store.records and not map_store.records()
-    importer = _Importer(raw_store, canonical_store, local_origin, now)
+    importer = _Importer(raw_store, canonical_store, local_origin, now, restoring_into_empty_store)
 
+    tombstone_receipt = [importer.import_tombstone(t, bundle_origin, legacy=False) for t in tombstones]
     receipt: list[dict[str, Any] | None] = [
         None if is_map_object(obj) else importer.import_object(obj, bundle_origin) for obj in memories
     ]
@@ -219,33 +515,89 @@ def import_bundle(
     importer.apply_supersession()
     importer.record_imported_status()
     importer.queue_for_consolidation()
-    importer.import_raw_log(raw_log, bundle_origin)
+    importer.import_raw_log(manifest.get("skink.raw_log", []), bundle_origin)
 
     save_raw_store(str(storage_dir / "raw.json"), raw_store)
     save_canonical_store(str(storage_dir / "canonical.json"), canonical_store)
-    for content in importer.forgotten_contents:
-        _purge_embedding_cache(storage_dir, content, canonical_store)
     if any(record.content for record in importer.created):
         _warm_recall(storage_dir, embedding)
-    return receipt
+    return tombstone_receipt + receipt
 
 
 class _Importer:
-    def __init__(self, raw_store, canonical_store, local_origin: str, now: datetime):
+    def __init__(self, raw_store, canonical_store, local_origin: str, now: datetime, restoring_into_empty_store: bool):
         self.raw_store = raw_store
         self.canonical_store = canonical_store
         self.local_origin = local_origin
         self.now = now
         self.provenance = import_provenance()
         self.created: list[CanonicalMemoryRecord] = []
-        self.forgotten_contents: list[str] = []
-        self.by_identity: dict[tuple[str, str], int] = {
-            _identity(record, local_origin): index for index, record in enumerate(canonical_store.records)
-        }
-        self.restoring_into_empty_store = not canonical_store.records
+        self.by_identity: dict[tuple[str, str], list[int]] = {}
+        for index, record in enumerate(canonical_store.records):
+            origin, identifier, _ = _identity(record, local_origin)
+            self.by_identity.setdefault((origin, identifier), []).append(index)
+        self.restoring_into_empty_store = restoring_into_empty_store
         self.sequence = max(
             [r.sequence for r in raw_store.records] + [r.sequence for r in canonical_store.records], default=0
         )
+
+    def _records(self, key: tuple[str, str]) -> list[tuple[int, CanonicalMemoryRecord]]:
+        return [(i, self.canonical_store.records[i]) for i in self.by_identity.get(key, [])]
+
+    def _tombstones(self, key: tuple[str, str]) -> list[dict[str, Any]]:
+        return [t for _, record in self._records(key) for t in _tombstones_of(record)]
+
+    def import_tombstone(self, tombstone: Any, bundle_origin: str | None, *, legacy: bool) -> dict[str, Any]:
+        if not isinstance(tombstone, dict) or not isinstance(tombstone.get("identifier"), str):
+            return {"outcome": "rejected", "reason": "not a tombstone with a string identifier"}
+        origin = tombstone.get("origin", bundle_origin)
+        entry = {"identifier": tombstone["identifier"], "origin": origin}
+        if not isinstance(origin, str):
+            return {**entry, "outcome": "rejected", "reason": "no origin in the manifest or the tombstone"}
+        if origin == self.local_origin and not self.restoring_into_empty_store:
+            return {**entry, "outcome": "rejected", "reason": "a tombstone can't forget a memory this store made"}
+        if "rev" in tombstone and not (isinstance(tombstone["rev"], str) and tombstone["rev"]):
+            return {**entry, "outcome": "rejected", "reason": "`rev` must be a non-empty string"}
+        if "forgotten_at" in tombstone and _parse_timestamp(tombstone["forgotten_at"]) is None:
+            return {**entry, "outcome": "rejected", "reason": "`forgotten_at` isn't an ISO 8601 time"}
+        record = _legacy_tombstone(tombstone, origin) if legacy else {k: tombstone[k] for k in TOMBSTONE_FIELDS if k in tombstone}
+        record["origin"] = origin
+        if record.get("reason") not in (None, *TOMBSTONE_REASONS):
+            record.pop("reason")
+
+        key = (origin, tombstone["identifier"])
+        if record in self._tombstones(key):
+            return {**entry, "outcome": "unchanged"}
+        forgotten_at = _parse_timestamp(record.get("forgotten_at")) or self.now.timestamp()
+        sealed = []
+        for index, held in self._records(key):
+            if not _is_placeholder(held) and _covers([record], _identity(held, self.local_origin)[2]):
+                self._seal(index, forgotten_at)
+                sealed.append(held.id)
+
+        holders = self._records(key)
+        if holders:
+            index, holder = holders[0]
+            imported = holder.metadata[OMP_META_KEY]
+            imported = {**imported, "tombstones": [*(imported.get("tombstones") or []), record]}
+            self.canonical_store.records[index] = holder.model_copy(update={"metadata": {**holder.metadata, OMP_META_KEY: imported}})
+        else:
+            placeholder = {"identifier": tombstone["identifier"]}
+            self._create(placeholder, origin, content="", status="deleted", deleted_at=forgotten_at, envelope=placeholder)
+            created = self.canonical_store.records[-1]
+            imported = {**created.metadata[OMP_META_KEY], "placeholder": True, "tombstones": [record]}
+            self.canonical_store.records[-1] = created.model_copy(update={"metadata": {**created.metadata, OMP_META_KEY: imported}})
+        if sealed:
+            return {**entry, "outcome": "forgotten", "local_ids": sealed}
+        return {**entry, "outcome": "accepted"}
+
+    def _seal(self, index: int, forgotten_at: float) -> None:
+        """Deleted for recall and left out of every export; the text stays."""
+        record = self.canonical_store.records[index]
+        self.canonical_store.records[index] = record.model_copy(update={"status": "deleted", "deleted_at": forgotten_at})
+        pending = self.canonical_store.pending_consolidation_ids
+        if record.id in pending:
+            pending.remove(record.id)
 
     def import_object(self, obj: Any, bundle_origin: str | None) -> dict[str, Any]:
         if not isinstance(obj, dict) or not isinstance(obj.get("identifier"), str):
@@ -257,28 +609,41 @@ class _Importer:
         reason = _malformed(obj)
         if reason is not None:
             return {**entry, "outcome": "rejected", "reason": reason}
+        if obj.get("tombstone") is True:
+            return self.import_tombstone(obj, bundle_origin, legacy=True)
 
         key = (origin, obj["identifier"])
-        existing_index = self.by_identity.get(key)
-        if origin == self.local_origin and existing_index is None and not self.restoring_into_empty_store:
+        rev = obj.get("rev") or mint_rev(obj["identifier"], _parents(obj), obj["body"])
+        entry["rev"] = rev
+        held = [(i, r) for i, r in self._records(key) if not _is_placeholder(r)]
+        held_revs = {_identity(r, self.local_origin)[2]: r for _, r in held}
+        if _covers(self._tombstones(key), rev):
+            return {**entry, "outcome": "omitted", "reason": "forgotten at its origin"}
+        if rev in held_revs:
+            return {**entry, "outcome": "unchanged", "local_id": held_revs[rev].id}
+        if origin == self.local_origin and not self.restoring_into_empty_store:
             return {**entry, "outcome": "rejected", "reason": "claims to come from this store, which never made it"}
-        if obj.get("tombstone") is True:
-            return {**entry, **self._import_tombstone(obj, key, existing_index)}
-
         reason = _unsupported(obj)
         if reason is not None:
             return {**entry, "outcome": "rejected", "reason": reason}
-        if existing_index is not None:
-            existing = self.canonical_store.records[existing_index]
-            if _is_tombstone(existing):
-                return {**entry, "outcome": "omitted", "reason": "forgotten at its origin"}
-            if existing.content == obj["body"]:
-                return {**entry, "outcome": "unchanged", "local_id": existing.id}
-            return {**entry, "outcome": "conflict", "reason": "same identity, different content", "local_id": existing.id}
 
         status, deleted_at = self._own_status(obj)
-        record = self._create(obj, origin, content=obj["body"], status=status, deleted_at=deleted_at)
-        return {**entry, "outcome": "accepted", "local_id": record.id}
+        record = self._create(obj, origin, content=obj["body"], status=status, deleted_at=deleted_at, rev=rev)
+        result = {**entry, "outcome": "accepted", "local_id": record.id}
+        if held and not self._ordered(obj, rev, [r for _, r in held]):
+            result.update(outcome="conflict", reason="a concurrent revision of a memory held here; both are kept")
+        return result
+
+    def _ordered(self, obj: dict[str, Any], rev: str, held: list[CanonicalMemoryRecord]) -> bool:
+        """Whether the new revision and every held one are ordered by
+        `supersedes` links or `ancestors` (SPEC 3.3.1)."""
+        older = _older_revs(obj)
+        for record in held:
+            held_obj = (record.metadata.get(OMP_META_KEY) or {}).get("object") or {}
+            held_rev = _identity(record, self.local_origin)[2]
+            if held_rev not in older and rev not in _older_revs(held_obj):
+                return False
+        return True
 
     def _own_status(self, obj: dict[str, Any]) -> tuple[str, float | None]:
         """The status a memory declares for itself: retired locally where it
@@ -297,38 +662,6 @@ class _Importer:
             return "deleted", valid_until
         return "active", None
 
-    def _import_tombstone(self, obj, key, existing_index) -> dict[str, Any]:
-        if key[0] == self.local_origin:
-            return {"outcome": "rejected", "reason": "a tombstone can't forget a memory this store made"}
-        envelope = self._envelope(obj)
-        forgotten_at = _parse_timestamp(obj.get("forgotten_at")) or self.now.timestamp()
-        if existing_index is None:
-            self._create(obj, key[0], content="", status="deleted", deleted_at=forgotten_at, envelope=envelope)
-            return {"outcome": "accepted"}
-
-        existing = self.canonical_store.records[existing_index]
-        forgotten_content = existing.content
-        if forgotten_content:
-            self.forgotten_contents.append(forgotten_content)
-        metadata = {**existing.metadata, OMP_META_KEY: {"origin": key[0], "object": envelope, "imported_status": "deleted"}}
-        forgotten = {"content": "", "status": "deleted", "deleted_at": forgotten_at, "metadata": metadata}
-        self.canonical_store.records[existing_index] = existing.model_copy(update=forgotten)
-        for index, raw in enumerate(self.raw_store.records):
-            if raw.id == existing.raw_source_id:
-                self.raw_store.records[index] = raw.model_copy(update=forgotten)
-            elif (
-                forgotten_content
-                and raw.content == forgotten_content
-                and raw.metadata.get(RAW_LOG_ORIGIN_META_KEY) == key[0]
-            ):
-                self.raw_store.records[index] = raw.model_copy(
-                    update={"content": "", "metadata": {"record_type": "delete_request", RAW_LOG_ORIGIN_META_KEY: key[0]}}
-                )
-        return {"outcome": "forgotten", "local_id": existing.id}
-
-    def _envelope(self, obj: dict[str, Any]) -> dict[str, Any]:
-        return import_envelope(obj, self.local_origin, self.now)
-
     def _create(
         self,
         obj: dict[str, Any],
@@ -338,37 +671,31 @@ class _Importer:
         status: str,
         deleted_at: float | None,
         envelope: dict[str, Any] | None = None,
+        rev: str | None = None,
     ) -> CanonicalMemoryRecord:
+        envelope = envelope or import_envelope(obj, self.local_origin, self.now)
+        if rev is not None:
+            envelope = {**envelope, "rev": rev}
         metadata = {
             PROVENANCE_META_KEY: self.provenance,
-            OMP_META_KEY: {"origin": origin, "object": envelope or self._envelope(obj)},
+            OMP_META_KEY: {"origin": origin, "object": envelope},
         }
         taken = {record.id for record in self.canonical_store.records}
         record_id = obj["identifier"] if obj["identifier"] not in taken else f"canonical:{uuid.uuid4().hex}"
-        raw_id = uuid.uuid4().hex
-        sequence = self._next_sequence()
-        self.raw_store.records.append(
-            RawMemoryRecord(id=raw_id, content=content, metadata=metadata, sequence=sequence, status=status, deleted_at=deleted_at)
+        record = append_record(
+            self.raw_store, self.canonical_store, record_id, content, metadata, self._next_sequence(), status=status, deleted_at=deleted_at
         )
-        record = CanonicalMemoryRecord(
-            id=record_id,
-            raw_source_id=raw_id,
-            content=content,
-            metadata=metadata,
-            sequence=sequence,
-            provenance=CanonicalMemoryProvenance(raw_record_id=raw_id),
-            status=status,
-            deleted_at=deleted_at,
-        )
-        self.canonical_store.records.append(record)
-        self.by_identity[(origin, obj["identifier"])] = len(self.canonical_store.records) - 1
-        self.created.append(record)
+        self.by_identity.setdefault((origin, obj["identifier"]), []).append(len(self.canonical_store.records) - 1)
+        if content:
+            self.created.append(record)
         return record
 
     def apply_supersession(self) -> None:
-        """Links among memories this import created. A `supersedes` link
-        retires its target only when both come from the same origin, so a
-        bundle can't retire memories already here or another origin's."""
+        """Links among memories this import created, and the order among
+        revisions of one memory. A `supersedes` link to another memory
+        retires its target only when both come from the same origin and this
+        import created both, so an export can't retire memories already here
+        or another origin's."""
         created_ids = {record.id for record in self.created}
         created_indices = {
             index for index, record in enumerate(self.canonical_store.records) if record.id in created_ids
@@ -378,20 +705,38 @@ class _Importer:
             imported = record.metadata[OMP_META_KEY]
             origin, obj = imported["origin"], imported["object"]
             for link in obj.get("links") or []:
-                if link.get("rel") == "supersedes" and link.get("origin", origin) == origin:
-                    self._retire(created_indices, (origin, link.get("target")), record.id)
+                if link.get("rel") == "supersedes" and link.get("target") != obj["identifier"] and link.get("origin", origin) == origin:
+                    for target in self.by_identity.get((origin, link.get("target")), []):
+                        self._retire(created_indices, target, record.id)
             local = obj.get(LOCAL_STATE_KEY)
             successor = local.get("superseded_by") if isinstance(local, dict) else None
             if isinstance(successor, dict):
-                successor_index = self.by_identity.get((successor.get("origin"), successor.get("identifier")))
-                if successor_index is not None and record.status == "superseded":
+                successor_indices = self.by_identity.get((successor.get("origin"), successor.get("identifier")), [])
+                if successor_indices and record.status == "superseded":
                     self.canonical_store.records[index] = record.model_copy(
-                        update={"superseded_by": self.canonical_store.records[successor_index].id}
+                        update={"superseded_by": self.canonical_store.records[successor_indices[0]].id}
                     )
+        self._order_revisions(created_ids)
 
-    def _retire(self, created_indices: set[int], target_key: tuple[str, Any], successor_id: str) -> None:
-        index = self.by_identity.get(target_key)
-        if index is None or index not in created_indices:
+    def _order_revisions(self, created_ids: set[str]) -> None:
+        """Within one memory, a revision another names in `supersedes` or
+        `ancestors` is superseded by it."""
+        for key, indices in self.by_identity.items():
+            group = [i for i in indices if not _is_placeholder(self.canonical_store.records[i])]
+            if len(group) < 2 or not any(self.canonical_store.records[i].id in created_ids for i in group):
+                continue
+            for i in group:
+                older = self.canonical_store.records[i]
+                older_rev = _identity(older, self.local_origin)[2]
+                for j in group:
+                    newer = self.canonical_store.records[j]
+                    newer_obj = (newer.metadata.get(OMP_META_KEY) or {}).get("object") or {}
+                    if i != j and older.status == "active" and older_rev in _older_revs(newer_obj):
+                        self.canonical_store.records[i] = older.model_copy(update={"status": "superseded", "superseded_by": newer.id})
+                        break
+
+    def _retire(self, created_indices: set[int], index: int, successor_id: str) -> None:
+        if index not in created_indices:
             return
         target = self.canonical_store.records[index]
         if target.status == "active":
@@ -412,12 +757,13 @@ class _Importer:
 
     def queue_for_consolidation(self) -> None:
         pending = self.canonical_store.pending_consolidation_ids
+        statuses = {record.id: record.status for record in self.canonical_store.records}
         for record in self.created:
-            if record.content and record.id not in pending:
+            if statuses.get(record.id) == "active" and record.id not in pending:
                 pending.append(record.id)
 
     def import_raw_log(self, raw_log: list[Any], bundle_origin: str | None) -> None:
-        """Delete requests from a Skink bundle's raw log, kept as inert
+        """Delete requests from a Skink export's raw log, kept as inert
         records so a later export carries them again."""
         known = {record.id for record in self.raw_store.records}
         for item in raw_log:
@@ -442,6 +788,41 @@ class _Importer:
         return self.sequence
 
 
+def append_record(
+    raw_store,
+    canonical_store,
+    record_id: str,
+    content: str,
+    metadata: dict[str, Any],
+    sequence: int,
+    *,
+    status: str = "active",
+    deleted_at: float | None = None,
+) -> CanonicalMemoryRecord:
+    """A raw record and its canonical projection, written as MilaMem's
+    retain would, without its duplicate check or consolidation judge."""
+    raw_id = uuid.uuid4().hex
+    raw_store.records.append(
+        RawMemoryRecord(id=raw_id, content=content, metadata=metadata, sequence=sequence, status=status, deleted_at=deleted_at)
+    )
+    record = CanonicalMemoryRecord(
+        id=record_id,
+        raw_source_id=raw_id,
+        content=content,
+        metadata=metadata,
+        sequence=sequence,
+        provenance=CanonicalMemoryProvenance(raw_record_id=raw_id),
+        status=status,
+        deleted_at=deleted_at,
+    )
+    canonical_store.records.append(record)
+    return record
+
+
+def next_sequence(raw_store, canonical_store) -> int:
+    return max([r.sequence for r in raw_store.records] + [r.sequence for r in canonical_store.records], default=0) + 1
+
+
 def _malformed(obj: dict[str, Any]) -> str | None:
     provenance = obj.get("provenance")
     if provenance is not None and not (isinstance(provenance, list) and all(isinstance(e, dict) for e in provenance)):
@@ -451,6 +832,11 @@ def _malformed(obj: dict[str, Any]) -> str | None:
         isinstance(links, list) and all(isinstance(l, dict) and isinstance(l.get("target"), str) for l in links)
     ):
         return "`links` must be a list of objects with a string `target`"
+    if "rev" in obj and not (isinstance(obj["rev"], str) and obj["rev"]):
+        return "`rev` must be a non-empty string"
+    ancestors = obj.get("ancestors")
+    if ancestors is not None and not (isinstance(ancestors, list) and all(isinstance(a, str) for a in ancestors)):
+        return "`ancestors` must be a list of strings"
     for field in ("valid_until", "forgotten_at", "created_at"):
         if field in obj and _parse_timestamp(obj[field]) is None:
             return f"`{field}` isn't an ISO 8601 time"
@@ -478,27 +864,20 @@ def _unsupported(obj: dict[str, Any]) -> str | None:
     return None
 
 
-def _is_tombstone(record: CanonicalMemoryRecord) -> bool:
-    imported = record.metadata.get(OMP_META_KEY)
-    return imported is not None and imported["object"].get("tombstone") is True
-
-
-def _purge_embedding_cache(storage_dir: Path, content: str, canonical_store) -> None:
-    if any(record.content == content for record in canonical_store.records):
-        return
-    path = storage_dir / "canonical.embeddings.json"
-    if not path.exists():
-        return
-    cache = json.loads(path.read_text(encoding="utf-8"))
-    kept = {key: vector for key, vector in cache.items() if json.loads(key).get("content") != content}
-    path.write_text(json.dumps(kept), encoding="utf-8")
-
-
 def _warm_recall(storage_dir: Path, embedding: str) -> None:
     """Embeds the imported memories now, so the first turn's recall doesn't
     pay for them against the 2.5-second deadline."""
     memory = build_memory_system("milamem", storage_dir=storage_dir, llm="none", embedding=embedding)
     memory.recall(query="warm up imported memories", top_k=1)
+
+
+def load_stores(storage_dir: Path):
+    return _load(storage_dir)
+
+
+def save_stores(storage_dir: Path, raw_store, canonical_store) -> None:
+    save_raw_store(str(storage_dir / "raw.json"), raw_store)
+    save_canonical_store(str(storage_dir / "canonical.json"), canonical_store)
 
 
 def _load(storage_dir: Path):

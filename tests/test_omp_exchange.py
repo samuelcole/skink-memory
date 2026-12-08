@@ -94,7 +94,7 @@ async def test_round_trip_keeps_text_ids_and_provenance(tmp_path):
     obj = _by_body(bundle)["The user prefers dark mode."]
     assert obj["media_type"] == "text/plain"
     assert obj["skink.provenance"]["source"] == "user_turn"
-    assert bundle["manifest"]["origin"].startswith("skink:")
+    assert bundle["origin"].startswith("skink:")
 
     target = tmp_path / "target"
     receipt = import_bundle(bundle, target)
@@ -124,9 +124,9 @@ def test_reexport_matches_apart_from_the_import_trace(tmp_path):
 
     assert [_without_import_trace(o) for o in second["memories"]] == first["memories"]
     for obj in second["memories"]:
-        assert obj["origin"] == first["manifest"]["origin"]
+        assert obj["origin"] == first["origin"]
         assert [e["contribution"] for e in obj["provenance"]] == ["imported"]
-    assert second["manifest"]["skink.raw_log"] == first["manifest"]["skink.raw_log"]
+    assert second["skink.raw_log"] == first["skink.raw_log"]
 
 
 # 3. Deletes survive
@@ -141,7 +141,7 @@ async def test_deleted_memory_travels_with_content_and_valid_until(tmp_path):
     deleted = _by_body(bundle)["The user lives at 12 Elm Street."]
     assert "valid_until" in deleted
     assert "tombstone" not in deleted
-    delete_requests = bundle["manifest"]["skink.raw_log"]
+    delete_requests = bundle["skink.raw_log"]
     assert [r["content"] for r in delete_requests] == ["The user lives at 12 Elm Street."]
 
     target = tmp_path / "target"
@@ -276,10 +276,11 @@ def test_unknown_fields_survive_import_and_reexport(tmp_path):
 
     exported = _by_body(export_bundle(storage))["The user is allergic to peanuts."]
     assert exported["origin"] == "store:other-system"
-    assert _without_import_trace(exported) == obj
+    assert _without_import_trace(exported) == {**obj, "rev": exported["rev"]}
+    assert exported["rev"]
 
 
-async def test_foreign_tombstone_blocks_an_older_copy(tmp_path):
+async def test_foreign_tombstone_seals_and_blocks_an_older_copy(tmp_path):
     storage = tmp_path / "storage"
     secret = "The user's old phone number is 555-0100."
     import_bundle(_foreign_bundle([_foreign("m-2", secret)]), storage)
@@ -297,11 +298,10 @@ async def test_foreign_tombstone_blocks_an_older_copy(tmp_path):
     assert _outcomes(import_bundle(_foreign_bundle([tombstone]), storage)) == ["forgotten"]
     assert _outcomes(import_bundle(_foreign_bundle([_foreign("m-2", secret)]), storage)) == ["omitted"]
 
-    for name in ("raw.json", "canonical.json", "canonical.embeddings.json"):
-        path = storage / name
-        if path.exists():
-            assert "555-0100" not in path.read_text()
-    assert "555-0100" not in json.dumps(export_bundle(storage))
+    assert "555-0100" in (storage / "canonical.json").read_text(), "sealed, never erased"
+    export = export_bundle(storage)
+    assert "555-0100" not in json.dumps(export)
+    assert [t["identifier"] for t in export["tombstones"]] == ["m-2"]
     assert secret not in [m["content"] for m in await _recall(storage, "phone number")]
 
 
@@ -334,14 +334,16 @@ def test_importing_twice_does_not_duplicate(tmp_path):
     assert len(export_bundle(storage)["memories"]) == 1
 
 
-# 8. Conflicts are reported
-def test_same_identity_with_different_content_is_a_conflict(tmp_path):
+# 8. Conflicts are reported, and both revisions kept (SPEC 3.3.1)
+def test_an_unordered_revision_of_the_same_memory_is_a_kept_conflict(tmp_path):
     storage = tmp_path / "storage"
     import_bundle(_foreign_bundle([_foreign("m-4", "The user drinks coffee.")]), storage)
     receipt = import_bundle(_foreign_bundle([_foreign("m-4", "The user drinks tea.")]), storage)
 
     assert _outcomes(receipt) == ["conflict"]
-    assert [o["body"] for o in export_bundle(storage)["memories"]] == ["The user drinks coffee."]
+    export = export_bundle(storage)
+    assert sorted(o["body"] for o in export["memories"]) == ["The user drinks coffee.", "The user drinks tea."]
+    assert export["selection"] == "history"
 
 
 # 9. Forged provenance
@@ -422,7 +424,8 @@ def test_tombstone_without_media_type_does_not_break_export(tmp_path):
     import_bundle(_foreign_bundle([{"identifier": "m-8", "tombstone": True}, {"identifier": "m-9", "tombstone": True}]), storage)
 
     bundle = export_bundle(storage)
-    assert {o["identifier"] for o in bundle["memories"]} == {"m-8", "m-9"}
+    assert bundle["memories"] == []
+    assert {t["identifier"] for t in bundle["tombstones"]} == {"m-8", "m-9"}
     assert "canoe" not in json.dumps(bundle)
 
 
@@ -430,7 +433,7 @@ async def test_a_planted_link_cannot_hide_a_native_memory_after_restore(tmp_path
     storage = tmp_path / "storage"
     _memory(storage).retain(content="The user likes jazz.", metadata=_provenance())
     native = _by_body(export_bundle(storage))["The user likes jazz."]
-    local_origin = export_bundle(storage)["manifest"]["origin"]
+    local_origin = export_bundle(storage)["origin"]
 
     planted = _foreign(
         "evil-1",
@@ -488,7 +491,7 @@ def test_foreign_tombstone_leaves_this_stores_raw_records_alone(tmp_path):
     after = export_bundle(storage)
     natives = [o for o in after["memories"] if "skink.milamem" in o]
     assert natives == before["memories"]
-    assert after["manifest"]["skink.raw_log"] == before["manifest"]["skink.raw_log"]
+    assert after["skink.raw_log"] == before["skink.raw_log"]
 
 
 def test_malformed_bundles_are_refused_cleanly(tmp_path):
@@ -524,7 +527,7 @@ async def test_local_state_cannot_aim_a_supersession_at_native_memories(tmp_path
     memory.retain(content="The user's cat is called Miso.", metadata=_provenance())
     first = export_bundle(storage)
     ids = {o["body"]: o["identifier"] for o in first["memories"]}
-    origin = first["manifest"]["origin"]
+    origin = first["origin"]
 
     planted = _foreign(
         ids["The user likes jazz."],
@@ -577,7 +580,7 @@ def test_native_memory_superseded_by_an_import_keeps_its_lineage(tmp_path):
     bundle = export_bundle(storage)
     old = _by_body(bundle)["The user works at Acme."]
     successor = _by_body(bundle)["The user works at Globex."]
-    assert {"target": old["identifier"], "rel": "supersedes", "origin": bundle["manifest"]["origin"]} in successor["links"]
+    assert {"target": old["identifier"], "rel": "supersedes", "origin": bundle["origin"]} in successor["links"]
 
 
 def _point_supersession(storage: Path, *, old: str, new: str) -> None:
