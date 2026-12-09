@@ -57,7 +57,7 @@ Every `retain` call must carry provenance in the request's `_meta`, set by the a
 | `recall` | `query`: string, 1–1000 chars; `top_k`: integer 1–10, default 5 | `{ "memories": [{ "content": string, "provenance": <as above>, "score"?: number }] }` |
 | `delete` | `query`: string, 1–1000 chars | `{ "result": string }` |
 | `consolidate` | none | `{ "result": string }` |
-| `map_get`, `map_put`, `map_delete`, `map_list` | see [Agent maps](#agent-maps) | |
+| `map_get`, `map_put`, `map_delete`, `map_list`, `site_tool_get`, `site_tool_put`, `site_tool_delete` | see [Agent maps](#agent-maps) | |
 
 - `recall` returns memories most relevant first. The app applies its own limits in that order, then shows the agent what's left newest first, by provenance `at`, so a later memory leads: a user overrides or retracts a memory by saying something newer. An imported memory is dated when it was imported.
 - Every input schema sets `additionalProperties: false`.
@@ -69,7 +69,7 @@ Every `retain` call must carry provenance in the request's `_meta`, set by the a
 
 How a site works, learned from the user's own browsing ([agent-maps.md](../agent-maps.md)), is personal like a memory, so the server keeps it beside memories. It isn't a memory: a map is never embedded, recalled or consolidated, so turn recall can't return one.
 
-These four tools are optional. A server without all four still meets this contract, and the app then keeps no maps. Like the others, only the app's main process calls them; the agent's recall-only endpoint never offers them, and pages reach nothing.
+These seven tools are optional. A server without all seven still meets this contract, and the app then keeps no maps and no site tools. Like the others, only the app's main process calls them; the agent's recall-only endpoint never offers them, and pages reach nothing.
 
 | Tool | Arguments | Result (`structuredContent`) |
 | --- | --- | --- |
@@ -84,6 +84,18 @@ These four tools are optional. A server without all four still meets this contra
 - `map_delete` marks the current revision with `valid_until` instead of erasing it. A later `map_put` starts a new current revision.
 - The server keeps a site's last 20 revisions and drops older ones for good. An export of maps is lossless only over what's kept.
 - Storage: `<storage>/agent-maps/`, one JSON file per origin holding `{ identifier, origin, revisions }`, oldest revision first.
+
+The agent's own tools for a site ([web-panes.md](../web-panes.md#your-own-site-tools)) are kept the same way, one record per site and tool name. The site's map holds only their index, each tool's name and description, in `x-skink.tools`; a tool's code and input schema are its own record, which the app loads when the tool runs.
+
+| Tool | Arguments | Result (`structuredContent`) |
+| --- | --- | --- |
+| `site_tool_get` | `origin`, `name` | `{ "tool": <current tool> \| null }` |
+| `site_tool_put` | `origin`, `name`, `body`: `{ code, inputSchema }`, at most 16,000 characters of JSON | `{ "stored": boolean }`: false when the body is unchanged |
+| `site_tool_delete` | `origin`, `name` | `{ "deleted": boolean }` |
+
+- `name` is lowercase letters, digits and underscores, starting with a letter, at most 48 characters.
+- A current tool is a current map with `name` beside `origin`. Provenance, revisions, deletion and the 20 kept revisions work as for maps.
+- Storage: `<storage>/site-tools/`, one JSON file per site and tool name.
 
 ## Importing memories
 
@@ -121,7 +133,7 @@ These are commands, never MCP tools, so neither the agent nor a page can reach t
 - **Agent maps** travel in the same `memories` list, one object per kept revision, so a map's history goes too, as far as the store keeps it.
   - An object is `media_type: application/json` with the map as a JSON string `body`. `skink.kind` is `"agent_map"`, `skink.origin` is the site, and `skink.map_identifier` is the map's identifier, the same for every revision of one site. `skink.provenance` is the revision's own provenance, unchanged. OMP `identifier` is the revision. Each revision `supersedes` the one before it, and a deleted revision carries `valid_until`. The site isn't put in OMP `path`, because a path's segments can't be empty (OMP I-19).
   - Import puts maps in the map store, never among memories, so turn recall can't return one.
-  - Restoring into an empty store (no memories and no maps) brings maps back as your own, with their provenance unchanged. Any other import's maps arrive as `community`, in the store's provenance and on every entry and guide in the body, with their `seen` marks dropped, as the app does when it imports a shared map. The object as it arrived is kept beside each revision either way, so it exports again, but with the provenance and body this store gave it: a community map stays community after a backup and restore.
+  - Restoring into an empty store (no memories, maps or tools) brings maps back as your own, with their provenance unchanged. Any other import's maps arrive as `community`, in the store's provenance and on every entry and guide in the body, with their `seen` marks and the agent's own site tools (`x-skink.tools`) dropped, as the app does when it imports a shared map. A restore into an empty store keeps the tools. Each tool's own record travels as an object with `skink.kind` `site_tool` and its name in `skink.tool`. Tools are the agent's procedural memory and the bundle is yours, so they come back as yours either way: restored whole into an empty store, or merged into one that already has maps (maintainer's decision, 2026-12-09). A merged tool is added to the site's map here, under the name and description the bundle's newest map for that site gives it; that adds a revision with provenance `agent_saved`, `chat_id` `import`, so it's the one change an import makes to a site that already has a map. A tool the bundle's map doesn't list is `rejected`, since the agent would never see it. So is one whose listing would push the site's map over 64,000 characters. A tool this store already has by that name is kept, and the bundle's is a `conflict`. The object as it arrived is kept beside each revision either way, so it exports again, but with the provenance and body this store gave it: a community map stays community after a backup and restore.
   - An import never touches a site that already has a map here. Revisions already here are `unchanged`, and anything else for that site is a `conflict`, so a bundle's `supersedes` link never retires a revision learned here. A map that claims this store's `origin` but isn't here is `rejected` unless the store is empty, as for memories.
   - Refused with a reason: a site that isn't a bare origin, a body that isn't a JSON object or is over 64,000 characters, a missing map identifier, revisions that don't form one chain, one identifier naming two sites, and two maps for one site in one bundle.
 

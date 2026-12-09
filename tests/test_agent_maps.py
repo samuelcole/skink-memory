@@ -8,7 +8,7 @@ import pytest
 from conftest import mcp_client
 
 SHOP = "https://shop.example"
-MAP_TOOLS = {"map_get", "map_put", "map_delete", "map_list"}
+MAP_TOOLS = {"map_get", "map_put", "map_delete", "map_list", "site_tool_get", "site_tool_put", "site_tool_delete"}
 
 
 def _provenance(**overrides):

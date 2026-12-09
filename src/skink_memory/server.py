@@ -11,7 +11,14 @@ import mcp.server.stdio
 import mcp.types as types
 from heams.memory_systems.api import BaseMemorySystem
 
-from skink_memory.agent_maps import MAX_BODY_CHARS, AgentMapStore, valid_origin
+from skink_memory.agent_maps import (
+    MAX_BODY_CHARS,
+    MAX_TOOL_BODY_CHARS,
+    AgentMapStore,
+    SiteToolStore,
+    valid_origin,
+    valid_tool_name,
+)
 from skink_memory.omp_runtime import CAPABILITIES, OmpRuntime
 from skink_memory.provenance import (
     PROVENANCE_META_KEY,
@@ -74,6 +81,7 @@ TOOLS = [
 ]
 
 _ORIGIN = {"type": "string", "minLength": 1, "maxLength": 300}
+_TOOL_NAME = {"type": "string", "maxLength": 100}
 
 
 def _map_tool(name: str, description: str, properties: dict[str, Any]) -> types.Tool:
@@ -99,6 +107,21 @@ MAP_TOOLS = [
     ),
     _map_tool("map_delete", "Mark a site's agent map deleted.", {"origin": _ORIGIN}),
     _map_tool("map_list", "List every site's current agent map.", {}),
+    _map_tool(
+        "site_tool_get",
+        "Get the code and input schema of one of the agent's own tools for a site.",
+        {"origin": _ORIGIN, "name": _TOOL_NAME},
+    ),
+    _map_tool(
+        "site_tool_put",
+        "Store one of the agent's own tools for a site as its newest revision, carrying the app's provenance.",
+        {"origin": _ORIGIN, "name": _TOOL_NAME, "body": {"type": "object"}},
+    ),
+    _map_tool(
+        "site_tool_delete",
+        "Mark one of the agent's own tools for a site deleted.",
+        {"origin": _ORIGIN, "name": _TOOL_NAME},
+    ),
 ]
 
 TOOL_NAMES = tuple(tool.name for tool in TOOLS)
@@ -125,6 +148,7 @@ def _parse_rendered_entry(rendered: str) -> dict[str, Any]:
 
 def build_server(memory: BaseMemorySystem, maps: AgentMapStore) -> "mcp.server.lowlevel.Server":
     server = mcp.server.lowlevel.Server("skink-memory")
+    tools = SiteToolStore(maps.dir.parent)
 
     @server.list_tools()
     async def list_tools() -> list[types.Tool]:
@@ -142,6 +166,8 @@ def build_server(memory: BaseMemorySystem, maps: AgentMapStore) -> "mcp.server.l
             return _handle_consolidate(memory)
         if name.startswith("map_"):
             return _handle_map(server, maps, name, arguments)
+        if name.startswith("site_tool_"):
+            return _handle_site_tool(server, tools, name, arguments)
         return _error(f"unknown tool {name!r}")
 
     return server
@@ -193,6 +219,30 @@ def _handle_map(
         if len(json.dumps(arguments["body"])) > MAX_BODY_CHARS:
             return _error(f"a map is limited to {MAX_BODY_CHARS} characters of JSON")
         return {"stored": maps.put(origin, arguments["body"], provenance)}
+    return _error(f"unknown tool {name!r}")
+
+
+def _handle_site_tool(
+    server: "mcp.server.lowlevel.Server", tools: SiteToolStore, name: str, arguments: dict[str, Any]
+):
+    origin, tool = arguments["origin"], arguments["name"]
+    if not valid_origin(origin):
+        return _error("origin must be a bare http(s) origin, such as https://example.com")
+    if not valid_tool_name(tool):
+        return _error("a tool's name is lowercase letters, digits and underscores, starting with a letter")
+    if name == "site_tool_get":
+        return {"tool": tools.get(origin, tool)}
+    if name == "site_tool_delete":
+        return {"deleted": tools.delete(origin, tool)}
+    if name == "site_tool_put":
+        meta = server.request_context.meta
+        provenance = (meta.model_extra or {}).get(PROVENANCE_META_KEY) if meta is not None else None
+        reason = validate_map_provenance(provenance)
+        if reason is not None:
+            return _error(reason)
+        if len(json.dumps(arguments["body"])) > MAX_TOOL_BODY_CHARS:
+            return _error(f"a tool is limited to {MAX_TOOL_BODY_CHARS} characters of JSON")
+        return {"stored": tools.put(origin, arguments["body"], provenance, name=tool)}
     return _error(f"unknown tool {name!r}")
 
 

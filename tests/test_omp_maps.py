@@ -298,3 +298,20 @@ def test_a_sites_guide_from_another_store_arrives_as_community(tmp_path):
     guide = AgentMapStore(target).get(SHOP)["body"]["x-skink"]["guide"]
     assert guide["source"] == "community"
     assert guide["text"] == "Search is under the magnifier."
+
+
+def test_a_sites_tools_travel_only_in_your_own_backup(tmp_path):
+    source, restored, shared_into = tmp_path / "a", tmp_path / "b", tmp_path / "c"
+    body = _map()
+    tool = {"name": "find_orders", "description": "Finds orders.", "code": "return 1;", "source": "learned", "at": 1}
+    body["x-skink"] = {"guide": {"text": "Orders are under /account.", "source": "learned", "at": 1}, "tools": [tool]}
+    AgentMapStore(source).put(SHOP, body, _provenance())
+
+    import_bundle(export_bundle(source), restored, embedding=EMBEDDING)
+    assert AgentMapStore(restored).get(SHOP)["body"]["x-skink"]["tools"] == [tool]
+
+    AgentMapStore(shared_into).put(NEWS, _map("Headlines"), _provenance("chat-9"))
+    import_bundle(export_bundle(source), shared_into, embedding=EMBEDDING)
+    extras = AgentMapStore(shared_into).get(SHOP)["body"]["x-skink"]
+    assert "tools" not in extras
+    assert extras["guide"]["source"] == "community"

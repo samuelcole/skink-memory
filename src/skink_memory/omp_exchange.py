@@ -48,7 +48,7 @@ from heams_memory_milamem.design.storage_type.repository import (
     save_raw_store,
 )
 
-from skink_memory.agent_maps import AgentMapStore
+from skink_memory.agent_maps import AgentMapStore, SiteToolStore
 from skink_memory.backends import DEFAULT_EMBEDDING, build_memory_system
 from skink_memory.omp_maps import export_maps, import_envelope, import_maps, is_map_object
 from skink_memory.provenance import PROVENANCE_META_KEY, import_provenance
@@ -218,7 +218,11 @@ def export_bundle(storage_dir: Path, *, now: datetime | None = None) -> dict[str
         if identities[record.id] in parents_by_rev:
             obj["ancestors"] = _ancestors(identities[record.id], parents_by_rev)
         memories.append(obj)
-    for obj in export_maps(AgentMapStore(storage_dir), origin, PROTOCOL_VERSION):
+    map_objects = [
+        *export_maps(AgentMapStore(storage_dir), origin, PROTOCOL_VERSION),
+        *export_maps(SiteToolStore(storage_dir), origin, PROTOCOL_VERSION),
+    ]
+    for obj in map_objects:
         obj.setdefault("rev", mint_rev(obj["identifier"], [], obj["body"]))
         memories.append(obj)
 
@@ -496,7 +500,10 @@ def import_bundle(
     local_origin = store_origin(storage_dir)
     raw_store, canonical_store = _load(storage_dir)
     map_store = AgentMapStore(storage_dir)
-    restoring_into_empty_store = not canonical_store.records and not map_store.records()
+    tool_store = SiteToolStore(storage_dir)
+    restoring_into_empty_store = (
+        not canonical_store.records and not map_store.records() and not tool_store.records()
+    )
     importer = _Importer(raw_store, canonical_store, local_origin, now, restoring_into_empty_store)
 
     tombstone_receipt = [importer.import_tombstone(t, bundle_origin, legacy=False) for t in tombstones]
@@ -507,6 +514,7 @@ def import_bundle(
         [(index, obj) for index, obj in enumerate(memories) if receipt[index] is None],
         bundle_origin,
         map_store,
+        tool_store=tool_store,
         local_origin=local_origin,
         restoring_into_empty_store=restoring_into_empty_store,
         now=now,
