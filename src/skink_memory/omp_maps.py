@@ -251,8 +251,9 @@ def _import_chain(chain, store, local_origin, restoring_into_empty_store, now):
 
 
 def _as_community(body: dict[str, Any], now: datetime) -> dict[str, Any]:
-    """Relabels every entry as a shared map's, and drops the marks of what was
-    seen, as the app does when it imports someone else's map."""
+    """Relabels every entry and the site's guide as a shared map's, and drops
+    the marks of what was seen, as the app does when it imports someone else's
+    map."""
     body = copy.deepcopy(body)
     label = {"source": "community", "at": int(now.timestamp() * 1000)}
     for key in ("sections", "workflows"):
@@ -268,6 +269,9 @@ def _as_community(body: dict[str, Any], now: datetime) -> dict[str, Any]:
                 if isinstance(step, dict) and isinstance(step.get("x-skink"), dict):
                     step["x-skink"] = {k: v for k, v in step["x-skink"].items() if k != "seen"}
                     step["x-skink"]["source"] = "community"
+    ext = body.get("x-skink")
+    if isinstance(ext, dict) and isinstance(ext.get("guide"), dict):
+        ext["guide"] = {**ext["guide"], **label}
     return body
 
 

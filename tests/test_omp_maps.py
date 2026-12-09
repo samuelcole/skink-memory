@@ -284,3 +284,17 @@ def test_a_community_map_stays_community_after_a_backup_and_restore(tmp_path):
     import_bundle(backup, restored, embedding=EMBEDDING)
     assert AgentMapStore(restored).get(SHOP)["provenance"]["source"] == "community"
     assert AgentMapStore(restored).get(NEWS)["provenance"]["source"] == "app_learned"
+
+
+def test_a_sites_guide_from_another_store_arrives_as_community(tmp_path):
+    source, target = tmp_path / "a", tmp_path / "b"
+    body = _map()
+    body["x-skink"] = {"guide": {"text": "Search is under the magnifier.", "source": "learned", "at": 1}}
+    AgentMapStore(source).put(SHOP, body, _provenance())
+    AgentMapStore(target).put(NEWS, _map("Headlines"), _provenance("chat-9"))
+
+    import_bundle(export_bundle(source), target, embedding=EMBEDDING)
+
+    guide = AgentMapStore(target).get(SHOP)["body"]["x-skink"]["guide"]
+    assert guide["source"] == "community"
+    assert guide["text"] == "Search is under the magnifier."
