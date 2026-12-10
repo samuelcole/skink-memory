@@ -80,6 +80,18 @@ async def test_relearning_a_site_is_a_revision_of_the_same_record(tmp_path):
     assert len(record["revisions"]) == 2
 
 
+async def test_the_users_own_edit_is_kept_as_a_revision_marked_as_theirs(tmp_path):
+    async with mcp_client(backend="example", storage=tmp_path) as session:
+        await _put(session, _map("Events"))
+        await _put(session, _map("Talks and readings"), source="user_edited")
+        current = (await session.call_tool("map_get", {"origin": SHOP})).structuredContent["map"]
+        assert current["provenance"]["source"] == "user_edited"
+        assert current["body"]["sections"][0]["title"] == "Talks and readings"
+
+    record = json.loads(next((tmp_path / "agent-maps").glob("*.json")).read_text())
+    assert len(record["revisions"]) == 2
+
+
 async def test_a_site_keeps_its_last_twenty_revisions(tmp_path):
     async with mcp_client(backend="example", storage=tmp_path) as session:
         for i in range(25):

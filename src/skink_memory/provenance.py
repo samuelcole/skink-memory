@@ -49,7 +49,7 @@ def _validate_shape(value: Any) -> str | None:
     return None
 
 
-MAP_SOURCES = ("app_learned", "agent_saved", "community")
+MAP_SOURCES = ("app_learned", "agent_saved", "community", "user_edited")
 
 
 def validate_map_provenance(value: Any) -> str | None:

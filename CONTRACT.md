@@ -80,7 +80,7 @@ These seven tools are optional. A server without all seven still meets this cont
 
 - `origin` is a bare `http` or `https` origin, such as `https://example.com`, with no path. Anything else is refused.
 - A current map is `{ identifier, origin, revision, supersedes, created_at, provenance, body }`. `identifier` stays the same for an origin; each change gets a new `revision` that names the one it `supersedes`.
-- `map_put` needs provenance in the request's `_meta`, like `retain`: `{ "source", "chat_id", "at" }`, where `source` is `app_learned`, `agent_saved` or `community`. Any other source is refused, `import` included: only the import command brings maps in from a bundle, and it decides how they're labelled ([below](#exporting-and-importing-a-whole-store)).
+- `map_put` needs provenance in the request's `_meta`, like `retain`: `{ "source", "chat_id", "at" }`, where `source` is `app_learned`, `agent_saved`, `community` or `user_edited` (the user's own edit or removal in the app). Any other source is refused, `import` included: only the import command brings maps in from a bundle, and it decides how they're labelled ([below](#exporting-and-importing-a-whole-store)).
 - `map_delete` marks the current revision with `valid_until` instead of erasing it. A later `map_put` starts a new current revision.
 - The server keeps a site's last 20 revisions and drops older ones for good. An export of maps is lossless only over what's kept.
 - Storage: `<storage>/agent-maps/`, one JSON file per origin holding `{ identifier, origin, revisions }`, oldest revision first.
