@@ -11,6 +11,7 @@ from pathlib import Path
 from skink_memory.agent_maps import AgentMapStore
 from skink_memory.backends import BACKENDS, DEFAULT_EMBEDDING, build_memory_system
 from skink_memory.importer import import_to_goose, import_to_milamem, read_facts
+from skink_memory.milamem_config import LLM_CHOICES, NONE_LLM
 from skink_memory.omp_exchange import BundleError, export_bundle, import_bundle, read_bundle, write_bundle_dir
 from skink_memory.omp_runtime import CAPABILITIES, OmpRuntime
 from skink_memory.server import serve_omp_stdio, serve_stdio
@@ -21,7 +22,7 @@ def _serve_parser() -> argparse.ArgumentParser:
     parser.add_argument("--backend", choices=BACKENDS, default="milamem")
     parser.add_argument("--surface", choices=["heams", "omp"], default="heams", help="omp: the Open Memory Protocol runtime calls (milamem only)")
     parser.add_argument("--storage", required=True, type=Path)
-    parser.add_argument("--llm", required=True)
+    parser.add_argument("--llm", choices=LLM_CHOICES, required=True, help="client: think with the model of the app that started this server, over MCP sampling")
     parser.add_argument("--embedding", default=DEFAULT_EMBEDDING)
     return parser
 
@@ -32,7 +33,7 @@ def _import_parser() -> argparse.ArgumentParser:
     parser.add_argument("--format", choices=["facts", "omp"], default="facts")
     parser.add_argument("--to", choices=["milamem", "goose"], required=True)
     parser.add_argument("--storage", type=Path)
-    parser.add_argument("--llm", default="none")
+    parser.add_argument("--llm", choices=[NONE_LLM], default=NONE_LLM, help="an import has no client to ask, so it runs without a model")
     parser.add_argument("--embedding", default=DEFAULT_EMBEDDING)
     parser.add_argument("--goose-memory-dir", type=Path)
     return parser
@@ -43,6 +44,8 @@ def run_serve(argv: list[str]) -> None:
     args = parser.parse_args(argv)
     if args.surface == "omp" and args.backend != "milamem":
         parser.error("--surface omp requires --backend milamem")
+    if args.surface == "omp" and args.llm != NONE_LLM:
+        parser.error("--surface omp takes --llm none: --llm client needs the heams surface's MCP session")
     memory = build_memory_system(
         args.backend, storage_dir=args.storage, llm=args.llm, embedding=args.embedding
     )

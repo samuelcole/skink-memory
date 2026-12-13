@@ -1,0 +1,327 @@
+"""The engine thinks with the client's model, over MCP sampling.
+
+Each test plays the app: an MCP client that may answer `sampling/createMessage`.
+The server never holds a provider, a model id or a key; `--llm client` means
+"ask the client".
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+import anyio
+import mcp.types as types
+
+from conftest import mcp_client
+
+FIRST = "My favourite colour is green."
+SECOND = "My favorite color is green."
+
+
+def _provenance(source: str = "user_turn") -> dict:
+    page = source in ("observed", "inferred")
+    return {
+        "source": source,
+        "chat_id": "chat-1",
+        "at": datetime.now(timezone.utc).isoformat(),
+        "site": "https://example.com" if page else None,
+        "fragment": None,
+    }
+
+
+async def _retain(session, content: str, source: str = "user_turn"):
+    return await session.call_tool(
+        "retain",
+        {"content": content},
+        meta={"skink/provenance": _provenance(source)},
+    )
+
+
+def _records(storage: Path) -> dict[str, dict]:
+    store = json.loads((storage / "canonical.json").read_text())
+    return {record["content"]: record for record in store["records"]}
+
+
+def _ids_in(params: types.CreateMessageRequestParams) -> list[str]:
+    text = "".join(
+        message.content.text
+        for message in params.messages
+        if isinstance(message.content, types.TextContent)
+    )
+    return re.findall(r"id='([^']+)'", text)
+
+
+def _reply(text: str) -> types.CreateMessageResult:
+    return types.CreateMessageResult(
+        role="assistant",
+        content=types.TextContent(type="text", text=text),
+        model="client-model",
+    )
+
+
+class Model:
+    """A scripted client model that records what it was asked."""
+
+    def __init__(self, answer):
+        self.answer = answer
+        self.requests: list[types.CreateMessageRequestParams] = []
+
+    async def __call__(self, context, params: types.CreateMessageRequestParams):
+        self.requests.append(params)
+        return await self.answer(params)
+
+
+def _verdict(relationship: str, winner_index: int):
+    async def answer(params):
+        ids = _ids_in(params)
+        return _reply(
+            json.dumps(
+                {
+                    "relationship": relationship,
+                    "canonical_id": ids[winner_index],
+                    "reasoning": "scripted",
+                }
+            )
+        )
+
+    return answer
+
+
+async def test_a_near_duplicate_retain_asks_the_clients_model(tmp_path):
+    # The newer record is listed first in the judged group.
+    model = Model(_verdict("duplicate", 0))
+    async with mcp_client(
+        backend="milamem", storage=tmp_path, llm="client", sampling_callback=model
+    ) as session:
+        assert not (await _retain(session, FIRST)).isError
+        assert not (await _retain(session, SECOND)).isError
+
+    assert len(model.requests) == 1
+    request = model.requests[0]
+    assert "JSON" in (request.systemPrompt or "")
+    assert request.modelPreferences is None
+    records = _records(tmp_path)
+    assert _ids_in(request) == [records[SECOND]["id"], records[FIRST]["id"]]
+    assert records[SECOND]["status"] == "active"
+    assert records[FIRST]["status"] == "superseded"
+    assert records[FIRST]["superseded_by"] == records[SECOND]["id"]
+
+
+async def test_without_a_model_a_retain_is_stored_as_typed(tmp_path):
+    async with mcp_client(backend="milamem", storage=tmp_path, llm="client") as session:
+        assert not (await _retain(session, FIRST)).isError
+        assert not (await _retain(session, SECOND)).isError
+
+    records = _records(tmp_path)
+    assert records[FIRST]["status"] == "active"
+    assert records[SECOND]["status"] == "active"
+
+
+async def test_a_model_that_fails_leaves_the_retain_stored_as_typed(tmp_path):
+    async def refuse(params):
+        return types.ErrorData(code=-32603, message="The model could not answer.")
+
+    async def garble(params):
+        return _reply("Sure! These two look like the same memory.")
+
+    for answer in (refuse, garble):
+        storage = tmp_path / answer.__name__
+        model = Model(answer)
+        async with mcp_client(
+            backend="milamem", storage=storage, llm="client", sampling_callback=model
+        ) as session:
+            assert not (await _retain(session, FIRST)).isError
+            assert not (await _retain(session, SECOND)).isError
+
+        assert len(model.requests) == 1
+        records = _records(storage)
+        assert records[FIRST]["status"] == "active"
+        assert records[SECOND]["status"] == "active"
+
+
+async def test_a_page_never_supersedes_what_the_user_said(tmp_path):
+    # The model picks the page's memory (the newer, listed first) over the user's.
+    model = Model(_verdict("conflict", 0))
+    async with mcp_client(
+        backend="milamem", storage=tmp_path, llm="client", sampling_callback=model
+    ) as session:
+        assert not (await _retain(session, FIRST, "user_turn")).isError
+        assert not (await _retain(session, SECOND, "observed")).isError
+
+    assert len(model.requests) == 1
+    records = _records(tmp_path)
+    assert _ids_in(model.requests[0]) == [records[SECOND]["id"], records[FIRST]["id"]]
+    assert records[FIRST]["status"] == "active"
+    assert records[SECOND]["status"] == "active"
+
+
+async def test_the_user_can_supersede_what_a_page_said(tmp_path):
+    model = Model(_verdict("conflict", 0))
+    async with mcp_client(
+        backend="milamem", storage=tmp_path, llm="client", sampling_callback=model
+    ) as session:
+        assert not (await _retain(session, FIRST, "inferred")).isError
+        assert not (await _retain(session, SECOND, "user_turn")).isError
+
+    records = _records(tmp_path)
+    assert records[SECOND]["status"] == "active"
+    assert records[FIRST]["status"] == "superseded"
+
+
+class RawClient:
+    """JSON-RPC over the server's stdio, by hand. MCP's Python client runs a
+    sampling callback inside its receive loop, so it can't read a recall's
+    answer while it holds a sampling request; the app's client can."""
+
+    def __init__(self, process):
+        self.process = process
+        self.buffer = b""
+        self.next_id = 0
+
+    async def send(self, message: dict) -> None:
+        await self.process.stdin.send((json.dumps(message) + "\n").encode())
+
+    async def request(self, method: str, params: dict) -> int:
+        self.next_id += 1
+        await self.send({"jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params})
+        return self.next_id
+
+    async def receive(self) -> dict:
+        while b"\n" not in self.buffer:
+            self.buffer += await self.process.stdout.receive()
+        line, self.buffer = self.buffer.split(b"\n", 1)
+        return json.loads(line)
+
+    async def until(self, match) -> dict:
+        while True:
+            message = await self.receive()
+            if match(message):
+                return message
+
+
+async def test_recall_answers_while_a_retain_waits_on_the_model(tmp_path):
+    import os
+
+    from conftest import HF_CACHE_DIR, SERVER_COMMAND
+
+    command = [SERVER_COMMAND, "--backend", "milamem", "--storage", str(tmp_path), "--llm", "client"]
+    env = {**os.environ, "HF_HOME": str(HF_CACHE_DIR), "SENTENCE_TRANSFORMERS_HOME": str(HF_CACHE_DIR)}
+    async with await anyio.open_process(command, env=env) as process:
+        client = RawClient(process)
+        with anyio.fail_after(120):
+            init = await client.request(
+                "initialize",
+                {
+                    "protocolVersion": types.LATEST_PROTOCOL_VERSION,
+                    "capabilities": {"sampling": {}},
+                    "clientInfo": {"name": "test", "version": "0"},
+                },
+            )
+            await client.until(lambda m: m.get("id") == init)
+            await client.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+
+            meta = {"skink/provenance": _provenance()}
+            first = await client.request("tools/call", {"name": "retain", "arguments": {"content": FIRST}, "_meta": meta})
+            await client.until(lambda m: m.get("id") == first)
+            second = await client.request("tools/call", {"name": "retain", "arguments": {"content": SECOND}, "_meta": meta})
+            sampling = await client.until(lambda m: m.get("method") == "sampling/createMessage")
+
+            started = time.monotonic()
+            recall = await client.request("tools/call", {"name": "recall", "arguments": {"query": "favourite colour"}})
+            answer = await client.until(lambda m: m.get("id") == recall)
+            elapsed = time.monotonic() - started
+
+            await client.send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": sampling["id"],
+                    "result": {
+                        "role": "assistant",
+                        "content": {"type": "text", "text": json.dumps({"relationship": "unrelated"})},
+                        "model": "client-model",
+                    },
+                }
+            )
+            await client.until(lambda m: m.get("id") == second)
+        process.terminate()
+
+    assert "error" not in answer and not answer["result"].get("isError")
+    assert FIRST in json.dumps(answer["result"])
+    assert elapsed < 2.5
+
+
+async def test_a_retain_the_client_gives_up_on_is_still_stored(tmp_path):
+    """A retain queued behind one waiting on the model can outlast the client's
+    patience; the client then cancels it, and it must be stored anyway."""
+    import os
+
+    from conftest import HF_CACHE_DIR, SERVER_COMMAND
+
+    third = "I'm vegetarian and I love cooking for friends."
+    command = [SERVER_COMMAND, "--backend", "milamem", "--storage", str(tmp_path), "--llm", "client"]
+    env = {**os.environ, "HF_HOME": str(HF_CACHE_DIR), "SENTENCE_TRANSFORMERS_HOME": str(HF_CACHE_DIR)}
+    async with await anyio.open_process(command, env=env) as process:
+        client = RawClient(process)
+        with anyio.fail_after(120):
+            init = await client.request(
+                "initialize",
+                {
+                    "protocolVersion": types.LATEST_PROTOCOL_VERSION,
+                    "capabilities": {"sampling": {}},
+                    "clientInfo": {"name": "test", "version": "0"},
+                },
+            )
+            await client.until(lambda m: m.get("id") == init)
+            await client.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+
+            meta = {"skink/provenance": _provenance()}
+            first = await client.request("tools/call", {"name": "retain", "arguments": {"content": FIRST}, "_meta": meta})
+            await client.until(lambda m: m.get("id") == first)
+            second = await client.request("tools/call", {"name": "retain", "arguments": {"content": SECOND}, "_meta": meta})
+            sampling = await client.until(lambda m: m.get("method") == "sampling/createMessage")
+            queued = await client.request("tools/call", {"name": "retain", "arguments": {"content": third}, "_meta": meta})
+            await anyio.sleep(0.5)
+            await client.send(
+                {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": queued, "reason": "timed out"}}
+            )
+            await anyio.sleep(0.5)
+            await client.send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": sampling["id"],
+                    "result": {
+                        "role": "assistant",
+                        "content": {"type": "text", "text": json.dumps({"relationship": "unrelated"})},
+                        "model": "client-model",
+                    },
+                }
+            )
+            await client.until(lambda m: m.get("id") == second)
+            while third not in _records(tmp_path):
+                await anyio.sleep(0.2)
+            # The server must outlive the cancelled request, and still answer.
+            recall = await client.request("tools/call", {"name": "recall", "arguments": {"query": "What do I eat?"}})
+            answer = await client.until(lambda m: m.get("id") == recall)
+        process.terminate()
+
+    assert _records(tmp_path)[third]["status"] == "active"
+    assert "result" in answer
+
+
+def test_the_omp_surface_refuses_a_client_model(tmp_path):
+    import subprocess
+
+    from conftest import SERVER_COMMAND
+
+    result = subprocess.run(
+        [SERVER_COMMAND, "--backend", "milamem", "--surface", "omp", "--storage", str(tmp_path), "--llm", "client"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 2
+    assert "--llm client" in result.stderr

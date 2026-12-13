@@ -57,6 +57,20 @@ def _is_duplicate(
     return any(_duplicate_key(record) == incoming_key for record in active_records)
 
 
+# Skink: a memory learned from a web page (observed, inferred) never replaces
+# one the user gave; the user's newer words can still replace a page's.
+_PAGE_SOURCES = frozenset({"observed", "inferred"})
+
+
+def _learned_from_a_page(record: CanonicalMemoryRecord) -> bool:
+    provenance = record.metadata.get("skink/provenance")
+    return isinstance(provenance, dict) and provenance.get("source") in _PAGE_SOURCES
+
+
+def _may_supersede(winner: CanonicalMemoryRecord, loser: CanonicalMemoryRecord) -> bool:
+    return not _learned_from_a_page(winner) or _learned_from_a_page(loser)
+
+
 def _apply_verdict(
     judged_records: list[CanonicalMemoryRecord],
     verdict: ConsolidationVerdict,
@@ -79,12 +93,15 @@ def _apply_verdict(
     reason = (
         "deduplicated" if verdict.relationship == "duplicate" else "conflict_resolved"
     )
+    winner = next(record for record in judged_records if record.id == canonical_id)
     superseded_ids: list[str] = []
     for record in judged_records:
         if record.id == canonical_id:
             continue
         index = record_index_by_id[record.id]
         if store_records[index].status != "active":
+            continue
+        if not _may_supersede(winner, store_records[index]):
             continue
         store_records[index] = _mark_canonical_superseded(
             store_records[index], canonical_id=canonical_id, reason=reason
@@ -112,6 +129,8 @@ def _apply_anchor_verdict(
             continue
         index = record_index_by_id[item.id]
         if store_records[index].status != "active":
+            continue
+        if not _may_supersede(anchor, store_records[index]):
             continue
         reason = (
             "deduplicated" if item.relationship == "duplicate" else "conflict_resolved"

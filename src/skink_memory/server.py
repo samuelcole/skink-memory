@@ -6,6 +6,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+import anyio
+import anyio.lowlevel
 import mcp.server.lowlevel
 import mcp.server.stdio
 import mcp.types as types
@@ -19,12 +21,14 @@ from skink_memory.agent_maps import (
     valid_origin,
     valid_tool_name,
 )
+from skink_memory.engine.model_calls import set_client_completer
 from skink_memory.omp_runtime import CAPABILITIES, OmpRuntime
 from skink_memory.provenance import (
     PROVENANCE_META_KEY,
     validate_map_provenance,
     validate_mcp_provenance,
 )
+from skink_memory.sampling import ClientModel
 
 RECALL_TOP_K_DEFAULT = 5
 
@@ -146,9 +150,41 @@ def _parse_rendered_entry(rendered: str) -> dict[str, Any]:
     return {"content": parsed["content"], "provenance": metadata.get(PROVENANCE_META_KEY)}
 
 
-def build_server(memory: BaseMemorySystem, maps: AgentMapStore) -> "mcp.server.lowlevel.Server":
+async def _in_thread(operation):
+    """Run an engine call off the event loop.
+
+    The thread can't be interrupted, so a request the client cancels still
+    returns or raises here, and the SDK has already answered it. The
+    checkpoint raises the cancellation instead, so the SDK drops the request
+    rather than answering it twice, which its assertion turns into a crash
+    of the whole server.
+    """
+    try:
+        return await anyio.to_thread.run_sync(operation)
+    finally:
+        await anyio.lowlevel.checkpoint()
+
+
+def build_server(
+    memory: BaseMemorySystem, maps: AgentMapStore, client_model: ClientModel | None = None
+) -> "mcp.server.lowlevel.Server":
     server = mcp.server.lowlevel.Server("skink-memory")
     tools = SiteToolStore(maps.dir.parent)
+    # The engine runs off the event loop, so its sampling requests to the client
+    # can go out and come back mid-call. Writes take turns; recall doesn't wait
+    # for them, since every operation reloads the stores and saves atomically,
+    # and a turn's recall must not sit behind a retain waiting on the model.
+    writes = anyio.Lock()
+
+    async def write(operation):
+        # Shielded: a client that gives up on a write still gets it done, so a
+        # retain queued behind one waiting on the model isn't lost.
+        try:
+            with anyio.CancelScope(shield=True):
+                async with writes:
+                    return await anyio.to_thread.run_sync(operation)
+        finally:
+            await anyio.lowlevel.checkpoint()  # see _in_thread
 
     @server.list_tools()
     async def list_tools() -> list[types.Tool]:
@@ -156,14 +192,21 @@ def build_server(memory: BaseMemorySystem, maps: AgentMapStore) -> "mcp.server.l
 
     @server.call_tool()
     async def call_tool(name: str, arguments: dict[str, Any]):
+        if client_model is not None:
+            client_model.bind(server.request_context.session)
         if name == "retain":
-            return _handle_retain(server, memory, arguments)
+            provenance, reason = _retain_provenance(server)
+            if reason is not None:
+                return _error(reason)
+            metadata = {PROVENANCE_META_KEY: provenance}
+            await write(lambda: memory.retain(content=arguments["content"], metadata=metadata))
+            return {"stored": True}
         if name == "recall":
-            return _handle_recall(memory, arguments)
+            return await _in_thread(lambda: _handle_recall(memory, arguments))
         if name == "delete":
-            return _handle_delete(memory, arguments)
+            return {"result": await write(lambda: memory.delete(arguments["query"]))}
         if name == "consolidate":
-            return _handle_consolidate(memory)
+            return {"result": await write(memory.consolidate)}
         if name.startswith("map_"):
             return _handle_map(server, maps, name, arguments)
         if name.startswith("site_tool_"):
@@ -173,15 +216,10 @@ def build_server(memory: BaseMemorySystem, maps: AgentMapStore) -> "mcp.server.l
     return server
 
 
-def _handle_retain(server: "mcp.server.lowlevel.Server", memory: BaseMemorySystem, arguments: dict[str, Any]):
+def _retain_provenance(server: "mcp.server.lowlevel.Server") -> tuple[Any, str | None]:
     meta = server.request_context.meta
     provenance = (meta.model_extra or {}).get(PROVENANCE_META_KEY) if meta is not None else None
-    reason = validate_mcp_provenance(provenance)
-    if reason is not None:
-        return _error(reason)
-
-    memory.retain(content=arguments["content"], metadata={PROVENANCE_META_KEY: provenance})
-    return {"stored": True}
+    return provenance, validate_mcp_provenance(provenance)
 
 
 def _handle_recall(memory: BaseMemorySystem, arguments: dict[str, Any]):
@@ -190,12 +228,6 @@ def _handle_recall(memory: BaseMemorySystem, arguments: dict[str, Any]):
     return {"memories": [_parse_rendered_entry(entry) for entry in rendered]}
 
 
-def _handle_delete(memory: BaseMemorySystem, arguments: dict[str, Any]):
-    return {"result": memory.delete(arguments["query"])}
-
-
-def _handle_consolidate(memory: BaseMemorySystem):
-    return {"result": memory.consolidate()}
 
 
 def _handle_map(
@@ -321,6 +353,8 @@ async def serve_omp_stdio(runtime: OmpRuntime) -> None:
 
 
 async def serve_stdio(memory: BaseMemorySystem, maps: AgentMapStore) -> None:
-    server = build_server(memory, maps)
+    client_model = ClientModel()
+    set_client_completer(client_model.complete)
+    server = build_server(memory, maps, client_model)
     async with mcp.server.stdio.stdio_server() as (read_stream, write_stream):
         await server.run(read_stream, write_stream, server.create_initialization_options())

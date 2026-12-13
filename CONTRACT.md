@@ -14,14 +14,16 @@ A stdio MCP server. Skink's own, skink-memory, is launched as:
 uv run --frozen --project distro/memory skink-memory \
   --backend milamem \
   --storage <dir> \
-  --llm <any-llm model id | none> \
+  --llm client \
   --embedding st:all-MiniLM-L6-v2
 ```
 
 - `--backend milamem` is the only backend. The name is historical: it selects skink-memory's engine, derived from HEAMS's MilaMem (see `src/skink_memory/engine/ORIGIN.md`).
 - `--storage` holds everything the server keeps, including the cached embedding model. Deleting it forgets everything.
-- `--llm none` means no model calls: retain stores text verbatim, and `consolidate` and `delete` work without a model or report that they can't. Any credential comes from the environment the app passes; the server never reads a keyring.
-- Nothing leaves the machine except calls to the `--llm` model, and the one-time download of the `--embedding` model.
+- `--llm client` means the engine thinks with its client's model: each call is an MCP `sampling/createMessage` request to the client, with the reply's JSON schema in the system prompt. The client must declare the `sampling` capability; when it doesn't, or a request fails or its reply doesn't parse, the engine works as with `--llm none`. The server never holds a provider, a model name or a credential.
+- `--llm none` means no model calls: retain stores text verbatim, and `consolidate` and `delete` work without a model or report that they can't.
+- Nothing leaves the machine except what the client's model is sent, and the one-time download of the `--embedding` model.
+- A tool call can take as long as the client's model takes to answer (the server waits up to 90 seconds). `retain`, `delete` and `consolidate` run one at a time, and one the client cancels still finishes; `recall` never waits for them. Skink's app gives a `retain` five minutes.
 - A server answers `initialize` only once it can answer `recall` promptly. A local embedding model is loaded at startup, not on the first `recall`, because the app gives each turn's recall 2.5 seconds.
 
 ## Provenance
@@ -103,7 +105,7 @@ The agent's own tools for a site ([web-panes.md](../web-panes.md#your-own-site-t
 To start a demo from the same memories in either backend, load a facts file, one fact per paragraph:
 
 ```sh
-uv run --frozen --project distro/memory skink-memory import facts.md --to milamem --storage <dir> [--llm ...] [--embedding ...]
+uv run --frozen --project distro/memory skink-memory import facts.md --to milamem --storage <dir> [--embedding ...]
 uv run --frozen --project distro/memory skink-memory import facts.md --to goose --goose-memory-dir <dir>
 ```
 
@@ -140,7 +142,7 @@ These are commands, never MCP tools, so neither the agent nor a page can reach t
 
 ## The Open Memory Protocol runtime
 
-`skink-memory --surface omp` serves the [runtime calls](https://github.com/The-AI-Disclosures-Project/Open-Memory-Protocol/blob/main/RUNTIME.md) of RUNTIME.md v0.1 over the same store, instead of the four HEAMS tools. It's for harnesses and other OMP clients; Skink's app keeps the HEAMS surface, and the agent's own endpoint still offers `recall` alone. `skink-memory info` prints its capability declaration, which is also the server's instructions.
+`skink-memory --surface omp` serves the [runtime calls](https://github.com/The-AI-Disclosures-Project/Open-Memory-Protocol/blob/main/RUNTIME.md) of RUNTIME.md v0.1 over the same store, instead of the four HEAMS tools. It's for harnesses and other OMP clients; Skink's app keeps the HEAMS surface, and the agent's own endpoint still offers `recall` alone. `skink-memory info` prints its capability declaration, which is also the server's instructions. It takes `--llm none` only: `--llm client` asks the model over the HEAMS surface's MCP session.
 
 | Call | What Skink does |
 | --- | --- |

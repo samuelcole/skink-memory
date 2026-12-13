@@ -21,7 +21,14 @@ def shared_hf_cache():
 
 
 @asynccontextmanager
-async def mcp_client(*, backend: str, storage: Path, llm: str = "none", embedding: str | None = None):
+async def mcp_client(
+    *,
+    backend: str,
+    storage: Path,
+    llm: str = "none",
+    embedding: str | None = None,
+    sampling_callback=None,
+):
     args = ["--backend", backend, "--storage", str(storage), "--llm", llm]
     if embedding is not None:
         args += ["--embedding", embedding]
@@ -31,6 +38,6 @@ async def mcp_client(*, backend: str, storage: Path, llm: str = "none", embeddin
         env={"HF_HOME": str(HF_CACHE_DIR), "SENTENCE_TRANSFORMERS_HOME": str(HF_CACHE_DIR)},
     )
     async with stdio_client(server) as (read, write):
-        async with ClientSession(read, write) as session:
+        async with ClientSession(read, write, sampling_callback=sampling_callback) as session:
             await session.initialize()
             yield session

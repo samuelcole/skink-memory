@@ -8,7 +8,6 @@ from pathlib import Path
 from skink_memory.engine.heams_api.api import BaseMemorySystem
 
 DEFAULT_EMBEDDING = "st:all-MiniLM-L6-v2"
-NONE_LLM = "none"
 # "milamem" is the name the app and CLI have always passed; it now means
 # skink-memory's own engine, derived from MilaMem.
 BACKENDS = ("milamem",)

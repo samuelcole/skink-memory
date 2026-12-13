@@ -18,6 +18,11 @@ It was copied from HEAMS commit `c09771f7978646e90580d974e90d92574eeba66e`:
 - Entry-point group names in `heams_api/plugins.py` stay HEAMS's (`heams.memory_systems`, `heams.memory_wrappers`). They name HEAMS's plugin protocol, not a module, and nothing in skink-memory reads them.
 - `tests/test_factory.py` was left out: it tests HEAMS's plugin loader and benchmark configs, which aren't part of skink-memory.
 
-Changes after the copy are in this repo's history. MilaMem at the commit above stays a development dependency, so `tests/test_engine_fork.py` can check that a store either one writes recalls the same in the other.
+## Changed since
+
+- `model_calls.py`: a call for model `client` goes to a completer the server installs, which asks the app's model over MCP sampling (`skink_memory/sampling.py`). The reply's JSON schema goes in the system prompt, and the reply is checked with the engine's own models, since the app's model has no structured output.
+- `design/canonical_helpers.py`: a memory learned from a web page (`observed`, `inferred`) never supersedes one from another source, in retain and in consolidation.
+
+Other changes after the copy are in this repo's history. MilaMem at the commit above stays a development dependency, so `tests/test_engine_fork.py` can check that a store either one writes recalls the same in the other.
 
 Skink makes changes here from real use, and offers what it learns back to the HEAMS team as feedback, with evidence.
