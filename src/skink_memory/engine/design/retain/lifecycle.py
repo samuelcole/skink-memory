@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from typing import Any, Literal, NamedTuple, Protocol
 
 from ... import consolidation
-from ...keep import KeepJudgeConfig, typed_by_user, worth_keeping
+from ...keep import DERIVED_FROM_META_KEY, KeepJudgeConfig, judge_keep, typed_by_user
 from ...temporal import resolve_temporal_metadata
 from ..canonical_helpers import (
     _apply_verdict,
@@ -94,6 +94,17 @@ class RetainLifecycle:
         content: str,
         metadata: dict[str, Any],
     ) -> RetainOutcome:
+        judged = (
+            judge_keep(content, self.keep_judge)
+            if self.keep_judge.enabled and typed_by_user(metadata)
+            else None
+        )
+        # A kept message becomes the facts the model wrote from it, each a
+        # memory of its own pointing back to the message; without facts, the
+        # message itself is the memory.
+        facts = judged.facts if judged is not None and judged.keep else []
+        memories = facts or [content]
+
         # Candidate lookup runs before either store is touched, so an
         # embedding failure here leaves both stores untouched.
         now = datetime.now(timezone.utc)
@@ -107,11 +118,12 @@ class RetainLifecycle:
             if dedup_enabled
             else []
         )
-        candidate_result = (
-            runtime._candidate_records(content, dedup_records, now=now)
+        candidate_results = [
+            runtime._candidate_records(memory, dedup_records, now=now)
             if dedup_enabled
             else CandidateResult(records=[], top_score=None)
-        )
+            for memory in memories
+        ]
         if dedup_enabled:
             runtime._save_embedding_cache()
 
@@ -143,30 +155,11 @@ class RetainLifecycle:
             else {}
         )
 
-        if (
-            self.keep_judge.enabled
-            and typed_by_user(metadata)
-            and not worth_keeping(content, self.keep_judge)
-        ):
-            # Not a memory: raw keeps it, since nothing is ever erased, but
-            # it is never projected, so recall can't return it.
+        def raw_only(message: str) -> RetainOutcome:
+            # Raw stays a complete audit trail: nothing is ever erased, but
+            # what isn't projected can't be recalled.
             raw_store.records.append(raw_record)
             runtime._save_raw_store(raw_store)
-            return RetainOutcome(
-                message="Says nothing about the user; kept in the raw store only.",
-                status="skipped",
-                raw_write_count=1,
-                canonical_write_count=0,
-                stored_raw_count=len(raw_store.records),
-                stored_canonical_count=len(canonical_store.records),
-                temporal_result=temporal_result,
-            )
-
-        if dedup_enabled and runtime._is_duplicate(content, dedup_records):
-            # Raw stays a complete audit trail even for canonical duplicates.
-            raw_store.records.append(raw_record)
-            runtime._save_raw_store(raw_store)
-            message = "Memory already exists; skipping duplicate canonical projection."
             return RetainOutcome(
                 message=message,
                 status="skipped",
@@ -177,52 +170,78 @@ class RetainLifecycle:
                 temporal_result=temporal_result,
             )
 
-        canonical_record = runtime._canonical_projector.project(raw_record)
-        canonical_store.records.append(canonical_record)
+        if judged is not None and not judged.keep:
+            return raw_only("Says nothing about the user; kept in the raw store only.")
 
-        # judge_cluster (same one consolidate() uses) is the sole authority
-        # on duplicate/conflict/unrelated once the floor is cleared.
-        verdict_outcome = VerdictOutcome(superseded_ids=[], reason=None)
-        if (
-            dedup_enabled
-            and candidate_result.top_record is not None
-            and candidate_result.top_score is not None
-            and candidate_result.top_score >= self.similarity_floor
-        ):
-            judged_group = [canonical_record, candidate_result.top_record]
-            try:
-                verdict = consolidation.judge_cluster(
-                    runtime.config.consolidation, judged_group
+        projected = [
+            (index, memory, candidate_result)
+            for index, (memory, candidate_result) in enumerate(zip(memories, candidate_results))
+            if not (dedup_enabled and runtime._is_duplicate(memory, dedup_records))
+        ]
+        if not projected:
+            return raw_only("Memory already exists; skipping duplicate canonical projection.")
+
+        superseded_ids: list[str] = []
+        consolidation_reason: str | None = None
+        for index, memory, candidate_result in projected:
+            canonical_record = runtime._canonical_projector.project(raw_record)
+            if facts:
+                canonical_record = canonical_record.model_copy(
+                    update={
+                        "id": f"{canonical_record.id}:{index}" if index else canonical_record.id,
+                        "content": memory,
+                        "metadata": {
+                            **canonical_record.metadata,
+                            DERIVED_FROM_META_KEY: {"content": content},
+                        },
+                    }
                 )
-            except Exception:
-                # Fail open: an LLM outage shouldn't block retain().
-                verdict = None
-            if verdict is not None:
-                record_index_by_id = {
-                    record.id: index
-                    for index, record in enumerate(canonical_store.records)
-                }
-                verdict_outcome = _apply_verdict(
-                    judged_group,
-                    verdict,
-                    store_records=canonical_store.records,
-                    record_index_by_id=record_index_by_id,
-                )
+            canonical_store.records.append(canonical_record)
+
+            # judge_cluster (same one consolidate() uses) is the sole authority
+            # on duplicate/conflict/unrelated once the floor is cleared.
+            if (
+                dedup_enabled
+                and candidate_result.top_record is not None
+                and candidate_result.top_score is not None
+                and candidate_result.top_score >= self.similarity_floor
+            ):
+                judged_group = [canonical_record, candidate_result.top_record]
+                try:
+                    verdict = consolidation.judge_cluster(
+                        runtime.config.consolidation, judged_group
+                    )
+                except Exception:
+                    # Fail open: an LLM outage shouldn't block retain().
+                    verdict = None
+                if verdict is not None:
+                    record_index_by_id = {
+                        record.id: index
+                        for index, record in enumerate(canonical_store.records)
+                    }
+                    verdict_outcome = _apply_verdict(
+                        judged_group,
+                        verdict,
+                        store_records=canonical_store.records,
+                        record_index_by_id=record_index_by_id,
+                    )
+                    superseded_ids.extend(verdict_outcome.superseded_ids)
+                    consolidation_reason = verdict_outcome.reason or consolidation_reason
+            # Marks it as unchecked so consolidate() knows to compare it later.
+            canonical_store.pending_consolidation_ids.append(canonical_record.id)
 
         raw_store.records.append(raw_record)
         runtime._save_raw_store(raw_store)
-        # Marks it as unchecked so consolidate() knows to compare it later.
-        canonical_store.pending_consolidation_ids.append(canonical_record.id)
         runtime._save_canonical_store(canonical_store)
 
         return RetainOutcome(
             message="Successfully saved to memory.",
             status="success",
             raw_write_count=1,
-            canonical_write_count=1,
+            canonical_write_count=len(projected),
             stored_raw_count=len(raw_store.records),
             stored_canonical_count=len(canonical_store.records),
             temporal_result=temporal_result,
-            superseded_ids=verdict_outcome.superseded_ids,
-            consolidation_reason=verdict_outcome.reason,
+            superseded_ids=superseded_ids,
+            consolidation_reason=consolidation_reason,
         )

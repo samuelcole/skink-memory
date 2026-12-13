@@ -16,6 +16,8 @@ from pydantic import BaseModel, Field
 from .model_calls import completion
 
 TYPED_BY_USER = "user_turn"
+# On a memory the model wrote from a message: the message, as the user typed it.
+DERIVED_FROM_META_KEY = "skink/derived_from"
 
 KEEP_SYSTEM_PROMPT = (
     "You decide whether a message a person typed to their assistant should be "
@@ -23,12 +25,19 @@ KEEP_SYSTEM_PROMPT = (
     "a fact about them or their life, a preference, or an instruction about how "
     "to treat them from now on, including corrections. Don't keep a question, a "
     "request for a task, a greeting, thanks or small talk, unless it also states "
-    "such a fact."
+    "such a fact. When you keep it, list each thing it states about the person as "
+    "its own short sentence in the third person, such as \"The user is "
+    "vegetarian.\", leaving out the rest of the message. Write only what the "
+    "message says; don't guess."
 )
 
 
 class KeepVerdict(BaseModel):
     keep: bool
+    facts: list[str] = Field(
+        default_factory=list,
+        description="Each thing the message states about the user, one short sentence each.",
+    )
     reason: str = Field(default="", description="Brief justification.")
 
 
@@ -48,7 +57,9 @@ def typed_by_user(metadata: dict[str, Any]) -> bool:
     return isinstance(provenance, dict) and provenance.get("source") == TYPED_BY_USER
 
 
-def worth_keeping(content: str, config: KeepJudgeConfig) -> bool:
+def judge_keep(content: str, config: KeepJudgeConfig) -> KeepVerdict:
+    """The model's verdict, with the facts it wrote; the rules' verdict,
+    with none, when no model answers."""
     if config.llm_model is not None:
         try:
             response = completion(
@@ -59,10 +70,26 @@ def worth_keeping(content: str, config: KeepJudgeConfig) -> bool:
                 ],
                 response_format=KeepVerdict,
             )
-            return KeepVerdict.model_validate_json(response.choices[0].message.content).keep
+            verdict = KeepVerdict.model_validate_json(response.choices[0].message.content)
+            return verdict.model_copy(
+                update={"facts": _distinct(verdict.facts) if verdict.keep else []}
+            )
         except Exception:
             pass
-    return worth_keeping_by_rules(content)
+    return KeepVerdict(keep=worth_keeping_by_rules(content), reason="rules")
+
+
+def _distinct(facts: list[str]) -> list[str]:
+    """The facts in order, each once: a message's facts are compared only
+    with memories already stored, never with each other."""
+    seen: set[str] = set()
+    distinct = []
+    for fact in (fact.strip() for fact in facts):
+        key = " ".join(fact.casefold().split())
+        if fact and key not in seen:
+            seen.add(key)
+            distinct.append(fact)
+    return distinct
 
 
 _SMALL_TALK = frozenset(

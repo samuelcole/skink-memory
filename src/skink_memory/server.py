@@ -12,6 +12,7 @@ import mcp.server.lowlevel
 import mcp.server.stdio
 import mcp.types as types
 from skink_memory.engine.heams_api.api import BaseMemorySystem
+from skink_memory.engine.keep import DERIVED_FROM_META_KEY
 
 from skink_memory.agent_maps import (
     MAX_BODY_CHARS,
@@ -62,6 +63,11 @@ TOOLS = [
             "properties": {
                 "query": _bounded_string("query"),
                 "top_k": {"type": "integer", "minimum": 1, "maximum": 10},
+                "with_source": {
+                    "type": "boolean",
+                    "description": "Also return, with each memory written from a "
+                    "message, that message as the user typed it.",
+                },
             },
             "required": ["query"],
             "additionalProperties": False,
@@ -137,7 +143,7 @@ def _error(message: str) -> types.CallToolResult:
     )
 
 
-def _parse_rendered_entry(rendered: str) -> dict[str, Any]:
+def _parse_rendered_entry(rendered: str, *, with_source: bool = False) -> dict[str, Any]:
     """Reverses `render_tool_memory_entry`: with metadata, it's a JSON object
     `{"content", "metadata"}`; without, it's the bare content string."""
     try:
@@ -147,7 +153,11 @@ def _parse_rendered_entry(rendered: str) -> dict[str, Any]:
     if not isinstance(parsed, dict) or "content" not in parsed:
         return {"content": rendered, "provenance": None}
     metadata = parsed.get("metadata") or {}
-    return {"content": parsed["content"], "provenance": metadata.get(PROVENANCE_META_KEY)}
+    entry = {"content": parsed["content"], "provenance": metadata.get(PROVENANCE_META_KEY)}
+    derived_from = metadata.get(DERIVED_FROM_META_KEY)
+    if with_source and isinstance(derived_from, dict) and isinstance(derived_from.get("content"), str):
+        entry["source"] = derived_from["content"]
+    return entry
 
 
 async def _in_thread(operation):
@@ -225,7 +235,8 @@ def _retain_provenance(server: "mcp.server.lowlevel.Server") -> tuple[Any, str |
 def _handle_recall(memory: BaseMemorySystem, arguments: dict[str, Any]):
     top_k = arguments.get("top_k", RECALL_TOP_K_DEFAULT)
     rendered = memory.recall(query=arguments["query"], top_k=top_k)
-    return {"memories": [_parse_rendered_entry(entry) for entry in rendered]}
+    with_source = arguments.get("with_source") is True
+    return {"memories": [_parse_rendered_entry(entry, with_source=with_source) for entry in rendered]}
 
 
 

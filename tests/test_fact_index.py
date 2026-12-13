@@ -1,0 +1,188 @@
+"""A typed message becomes the facts it states, each pointing back to it.
+
+When the model keeps a message, it also writes down what the message says
+about the user, one short fact each. Recall searches those facts; the
+message itself stays word for word in the raw store, and the agent can ask
+for it with any fact.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+from conftest import mcp_client
+from skink_memory.omp_exchange import export_bundle
+from test_sampling import Model, _provenance, _reply
+
+MESSAGE = "oh can you show me vegetarian recipes, i don't eat meat. we just moved to Leith btw"
+VEGETARIAN = "The user is vegetarian."
+LEITH = "The user lives in Leith."
+PAGE = "The user eats steak every week."
+
+
+def _canonical(storage: Path) -> list[dict]:
+    return json.loads((storage / "canonical.json").read_text())["records"]
+
+
+def _by_content(storage: Path) -> dict[str, dict]:
+    return {record["content"]: record for record in _canonical(storage)}
+
+
+def _raw(storage: Path) -> list[dict]:
+    return json.loads((storage / "raw.json").read_text())["records"]
+
+
+def _writer(facts_by_message: dict[str, list[str]], *, relationship: str = "unrelated"):
+    """A model that keeps each message with the facts given for it, and
+    answers every comparison of two memories with `relationship`, picking
+    the newer one."""
+
+    async def answer(params):
+        system = params.systemPrompt or ""
+        if "KeepVerdict" in system:
+            text = params.messages[-1].content.text
+            for message, facts in facts_by_message.items():
+                if message in text:
+                    return _reply(json.dumps({"keep": True, "facts": facts, "reason": "scripted"}))
+            return _reply(json.dumps({"keep": False, "facts": [], "reason": "scripted"}))
+        ids = re.findall(r"id='([^']+)'", "".join(m.content.text for m in params.messages))
+        return _reply(
+            json.dumps({"relationship": relationship, "canonical_id": ids[0], "reasoning": "scripted"})
+        )
+
+    return answer
+
+
+async def _retain(session, content: str, source: str = "user_turn"):
+    result = await session.call_tool(
+        "retain", {"content": content}, meta={"skink/provenance": _provenance(source)}
+    )
+    assert not result.isError, result
+    return result
+
+
+async def _recall(session, query: str, **extra) -> list[dict]:
+    result = await session.call_tool("recall", {"query": query, **extra})
+    assert not result.isError, result
+    return result.structuredContent["memories"]
+
+
+async def test_a_message_becomes_the_facts_it_states(tmp_path):
+    model = Model(_writer({MESSAGE: [VEGETARIAN, LEITH]}), judges_keep=True)
+    async with mcp_client(
+        backend="milamem", storage=tmp_path, llm="client", sampling_callback=model
+    ) as session:
+        await _retain(session, MESSAGE)
+
+    records = _by_content(tmp_path)
+    assert set(records) == {VEGETARIAN, LEITH}
+    raw = _raw(tmp_path)
+    assert [record["content"] for record in raw] == [MESSAGE]
+    for fact in (VEGETARIAN, LEITH):
+        record = records[fact]
+        assert record["status"] == "active"
+        assert record["raw_source_id"] == raw[0]["id"]
+        assert record["metadata"]["skink/provenance"]["source"] == "user_turn"
+        assert record["metadata"]["skink/derived_from"] == {"content": MESSAGE}
+    assert records[VEGETARIAN]["id"] != records[LEITH]["id"]
+
+
+async def test_recall_finds_the_fact_and_brings_the_message_only_when_asked(tmp_path):
+    model = Model(_writer({MESSAGE: [VEGETARIAN, LEITH]}), judges_keep=True)
+    async with mcp_client(
+        backend="milamem", storage=tmp_path, llm="client", sampling_callback=model
+    ) as session:
+        await _retain(session, MESSAGE)
+        plain = await _recall(session, "Is the user vegetarian?")
+        sourced = await _recall(session, "Is the user vegetarian?", with_source=True)
+
+    assert plain[0]["content"] == VEGETARIAN
+    assert all("source" not in memory for memory in plain)
+    assert all(MESSAGE not in json.dumps(memory) for memory in plain)
+    assert sourced[0]["content"] == VEGETARIAN
+    assert sourced[0]["source"] == MESSAGE
+
+
+async def test_a_memory_kept_as_typed_has_no_separate_source(tmp_path):
+    typed = "I'm allergic to peanuts."
+    model = Model(_writer({typed: []}), judges_keep=True)
+    async with mcp_client(
+        backend="milamem", storage=tmp_path, llm="client", sampling_callback=model
+    ) as session:
+        await _retain(session, typed)
+        sourced = await _recall(session, "allergies", with_source=True)
+
+    assert set(_by_content(tmp_path)) == {typed}
+    assert "skink/derived_from" not in _by_content(tmp_path)[typed]["metadata"]
+    assert sourced[0]["content"] == typed
+    assert "source" not in sourced[0]
+
+
+async def test_without_a_model_the_message_is_kept_as_typed(tmp_path):
+    typed = "I'm vegetarian and I live in Leith."
+    async with mcp_client(backend="milamem", storage=tmp_path, llm="client") as session:
+        await _retain(session, typed)
+
+    assert set(_by_content(tmp_path)) == {typed}
+
+
+async def test_a_page_never_supersedes_a_fact_the_model_wrote(tmp_path):
+    model = Model(
+        _writer({MESSAGE: [VEGETARIAN]}, relationship="conflict"), judges_keep=True
+    )
+    async with mcp_client(
+        backend="milamem", storage=tmp_path, llm="client", sampling_callback=model
+    ) as session:
+        await _retain(session, MESSAGE)
+        await _retain(session, PAGE, "observed")
+
+    records = _by_content(tmp_path)
+    assert records[VEGETARIAN]["status"] == "active"
+
+
+async def test_a_newer_message_supersedes_one_fact_and_leaves_the_other(tmp_path):
+    later = "actually I eat meat again"
+    # Retain compares only memories similar enough (0.85 with the default
+    # embedder); "pescatarian" against "vegetarian" isn't.
+    no_longer = "The user is no longer vegetarian."
+    model = Model(
+        _writer({MESSAGE: [VEGETARIAN, LEITH], later: [no_longer]}, relationship="conflict"),
+        judges_keep=True,
+    )
+    async with mcp_client(
+        backend="milamem", storage=tmp_path, llm="client", sampling_callback=model
+    ) as session:
+        await _retain(session, MESSAGE)
+        await _retain(session, later)
+
+    records = _by_content(tmp_path)
+    assert records[no_longer]["status"] == "active"
+    assert records[VEGETARIAN]["status"] == "superseded"
+    assert records[LEITH]["status"] == "active"
+    assert [record["content"] for record in _raw(tmp_path)] == [MESSAGE, later]
+
+
+async def test_an_export_keeps_the_users_words_with_each_fact(tmp_path):
+    model = Model(_writer({MESSAGE: [VEGETARIAN, LEITH]}), judges_keep=True)
+    async with mcp_client(
+        backend="milamem", storage=tmp_path, llm="client", sampling_callback=model
+    ) as session:
+        await _retain(session, MESSAGE)
+
+    exported = [m for m in export_bundle(tmp_path)["memories"] if m.get("body") in (VEGETARIAN, LEITH)]
+    assert len(exported) == 2
+    assert all(MESSAGE in json.dumps(memory) for memory in exported)
+
+
+async def test_a_fact_the_model_repeats_is_stored_once(tmp_path):
+    model = Model(
+        _writer({MESSAGE: [VEGETARIAN, " the user is vegetarian. ", LEITH]}), judges_keep=True
+    )
+    async with mcp_client(
+        backend="milamem", storage=tmp_path, llm="client", sampling_callback=model
+    ) as session:
+        await _retain(session, MESSAGE)
+
+    assert sorted(record["content"] for record in _canonical(tmp_path)) == sorted([LEITH, VEGETARIAN])
