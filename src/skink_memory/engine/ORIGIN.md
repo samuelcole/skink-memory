@@ -23,6 +23,8 @@ It was copied from HEAMS commit `c09771f7978646e90580d974e90d92574eeba66e`:
 - `model_calls.py`: a call for model `client` goes to a completer the server installs, which asks the app's model over MCP sampling (`skink_memory/sampling.py`). The reply's JSON schema goes in the system prompt, and the reply is checked with the engine's own models, since the app's model has no structured output.
 - `design/canonical_helpers.py`: a memory learned from a web page (`observed`, `inferred`) never supersedes one from another source, in retain and in consolidation.
 
+- `keep.py` and `design/retain/lifecycle.py`: with `keep_judge` on, a message the user typed (provenance source `user_turn`) is judged before it becomes a memory, by the model or by local rules. One that says nothing about the user goes to the raw store only. It's off by default, as in MilaMem; Skink's server turns it on.
+
 Other changes after the copy are in this repo's history. MilaMem at the commit above stays a development dependency, so `tests/test_engine_fork.py` can check that a store either one writes recalls the same in the other.
 
 Skink makes changes here from real use, and offers what it learns back to the HEAMS team as feedback, with evidence.

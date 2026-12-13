@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from typing import Any, Literal, NamedTuple, Protocol
 
 from ... import consolidation
+from ...keep import KeepJudgeConfig, typed_by_user, worth_keeping
 from ...temporal import resolve_temporal_metadata
 from ..canonical_helpers import (
     _apply_verdict,
@@ -81,8 +82,11 @@ class RetainRuntime(Protocol):
 
 
 class RetainLifecycle:
-    def __init__(self, *, similarity_floor: float) -> None:
+    def __init__(
+        self, *, similarity_floor: float, keep_judge: KeepJudgeConfig | None = None
+    ) -> None:
         self.similarity_floor = similarity_floor
+        self.keep_judge = keep_judge or KeepJudgeConfig()
 
     def run(
         self,
@@ -138,6 +142,25 @@ class RetainLifecycle:
             )
             else {}
         )
+
+        if (
+            self.keep_judge.enabled
+            and typed_by_user(metadata)
+            and not worth_keeping(content, self.keep_judge)
+        ):
+            # Not a memory: raw keeps it, since nothing is ever erased, but
+            # it is never projected, so recall can't return it.
+            raw_store.records.append(raw_record)
+            runtime._save_raw_store(raw_store)
+            return RetainOutcome(
+                message="Says nothing about the user; kept in the raw store only.",
+                status="skipped",
+                raw_write_count=1,
+                canonical_write_count=0,
+                stored_raw_count=len(raw_store.records),
+                stored_canonical_count=len(canonical_store.records),
+                temporal_result=temporal_result,
+            )
 
         if dedup_enabled and runtime._is_duplicate(content, dedup_records):
             # Raw stays a complete audit trail even for canonical duplicates.

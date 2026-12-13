@@ -63,14 +63,29 @@ def _reply(text: str) -> types.CreateMessageResult:
     )
 
 
-class Model:
-    """A scripted client model that records what it was asked."""
+def _asks_whether_to_keep(system_prompt: str | None) -> bool:
+    return "KeepVerdict" in (system_prompt or "")
 
-    def __init__(self, answer):
+
+KEEP = json.dumps({"keep": True, "reason": "scripted"})
+
+
+class Model:
+    """A scripted client model that records what it was asked.
+
+    Every typed message is first judged worth keeping (test_keep_judge.py
+    covers that); unless `judges_keep` is set, this model keeps everything
+    and leaves those requests out of `requests`.
+    """
+
+    def __init__(self, answer, *, judges_keep: bool = False):
         self.answer = answer
+        self.judges_keep = judges_keep
         self.requests: list[types.CreateMessageRequestParams] = []
 
     async def __call__(self, context, params: types.CreateMessageRequestParams):
+        if not self.judges_keep and _asks_whether_to_keep(params.systemPrompt):
+            return _reply(KEEP)
         self.requests.append(params)
         return await self.answer(params)
 
@@ -199,8 +214,26 @@ class RawClient:
     async def until(self, match) -> dict:
         while True:
             message = await self.receive()
+            if message.get("method") == "sampling/createMessage" and _asks_whether_to_keep(
+                message["params"].get("systemPrompt")
+            ):
+                await self.answer(message["id"], KEEP)
+                continue
             if match(message):
                 return message
+
+    async def answer(self, request_id, text: str) -> None:
+        await self.send(
+            {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "result": {
+                    "role": "assistant",
+                    "content": {"type": "text", "text": text},
+                    "model": "client-model",
+                },
+            }
+        )
 
 
 async def test_recall_answers_while_a_retain_waits_on_the_model(tmp_path):

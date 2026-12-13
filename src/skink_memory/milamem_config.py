@@ -11,6 +11,10 @@ never built for.
 app's model over MCP sampling (`skink_memory.sampling`), and when none answers
 it behaves as without one (retain stores the message as typed).
 
+Every message the user typed is judged before it becomes a memory
+(`engine/keep.py`): by the client's model with `--llm client`, and by local
+rules when none answers or with `--llm none`.
+
 `--llm none` disables every feature that would otherwise call a model:
 retain-time dedup/reconciliation and consolidation stop needing one, and
 delete falls back to exact-text matching. Dedup is disabled outright rather
@@ -24,6 +28,7 @@ name a remote model by accident.
 from __future__ import annotations
 
 from skink_memory.engine.design.delete.config import SelectionMode
+from skink_memory.engine.keep import KeepJudgeConfig
 from skink_memory.engine.milamem import MilaMemConfig
 from skink_memory.engine.model_calls import CLIENT_MODEL
 from skink_memory.engine.recall_strategies import RecallStrategyKind
@@ -64,5 +69,8 @@ def override_milamem_models(config: MilaMemConfig, *, llm: str, embedding: str) 
             "dedup_strategy": dedup_strategy,
             "consolidation": consolidation,
             "delete_strategy": delete_strategy,
+            "keep_judge": KeepJudgeConfig(
+                enabled=True, llm_model=None if llm == NONE_LLM else CLIENT_MODEL
+            ),
         }
     )

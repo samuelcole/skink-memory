@@ -69,6 +69,7 @@ from .recall_strategies import (
     build_recall_strategy,
 )
 from .temporal import parse_temporal_timestamp
+from .keep import KeepJudgeConfig
 
 STATE_SCHEMA_VERSION = 1
 
@@ -109,6 +110,13 @@ class MilaMemConfig(BaseMemoryConfig):
             "Controls retain-time duplicate and conflict reconciliation. "
             "enabled=false disables both exact and semantic reconciliation; "
             "enabled=true enables both over the configured window."
+        ),
+    )
+    keep_judge: KeepJudgeConfig = Field(
+        default_factory=KeepJudgeConfig,
+        description=(
+            "Judges whether a message the user typed says anything about them "
+            "before it becomes a memory; off by default, as in MilaMem."
         ),
     )
     retain_judge_similarity_floor: float = Field(
@@ -210,6 +218,7 @@ class MilaMemMemorySystem(BaseMemorySystem):
         self._consolidation_lifecycle = ConsolidationLifecycle()
         self._retain_lifecycle = RetainLifecycle(
             similarity_floor=self.config.retain_judge_similarity_floor,
+            keep_judge=self.config.keep_judge,
         )
         # Recall, dedup, and consolidate share one cache — content embedded
         # for one is reused by the others when `embed_model` matches.
