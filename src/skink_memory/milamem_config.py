@@ -19,9 +19,9 @@ name a remote model by accident.
 
 from __future__ import annotations
 
-from heams_memory_milamem.design.delete.config import SelectionMode
-from heams_memory_milamem.milamem import MilaMemConfig
-from heams_memory_milamem.recall_strategies import RecallStrategyKind
+from skink_memory.engine.design.delete.config import SelectionMode
+from skink_memory.engine.milamem import MilaMemConfig
+from skink_memory.engine.recall_strategies import RecallStrategyKind
 
 NONE_LLM = "none"
 

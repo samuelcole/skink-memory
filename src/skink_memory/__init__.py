@@ -1,5 +1,5 @@
-"""Skink's reference memory MCP server.
+"""Skink's memory MCP server.
 
-Implements the contract in ../CONTRACT.md on top of a HEAMS memory-system
-plugin (``milamem`` or ``example``), as a stdio MCP server.
+Implements the contract in ../CONTRACT.md as a stdio MCP server, on its own
+engine (``skink_memory.engine``), derived from HEAMS's MilaMem.
 """

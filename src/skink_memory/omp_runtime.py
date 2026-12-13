@@ -26,7 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from heams.memory_systems.api import BaseMemorySystem
+from skink_memory.engine.heams_api.api import BaseMemorySystem
 
 from skink_memory import omp_exchange as exchange
 from skink_memory.provenance import PROVENANCE_META_KEY

@@ -36,12 +36,12 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from heams_memory_milamem.design.storage_type.canonical_projection import (
+from skink_memory.engine.design.storage_type.canonical_projection import (
     CanonicalMemoryProvenance,
     CanonicalMemoryRecord,
 )
-from heams_memory_milamem.design.storage_type.raw_records import RawMemoryRecord
-from heams_memory_milamem.design.storage_type.repository import (
+from skink_memory.engine.design.storage_type.raw_records import RawMemoryRecord
+from skink_memory.engine.design.storage_type.repository import (
     load_canonical_store,
     load_raw_store,
     save_canonical_store,

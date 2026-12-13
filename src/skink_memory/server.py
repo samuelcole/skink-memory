@@ -9,7 +9,7 @@ from typing import Any
 import mcp.server.lowlevel
 import mcp.server.stdio
 import mcp.types as types
-from heams.memory_systems.api import BaseMemorySystem
+from skink_memory.engine.heams_api.api import BaseMemorySystem
 
 from skink_memory.agent_maps import (
     MAX_BODY_CHARS,

@@ -1,15 +1,17 @@
-"""Builds the HEAMS memory system behind either backend."""
+"""Builds skink-memory's engine."""
 
 from __future__ import annotations
 
 import os
 from pathlib import Path
 
-from heams.memory_systems.api import BaseMemorySystem
+from skink_memory.engine.heams_api.api import BaseMemorySystem
 
 DEFAULT_EMBEDDING = "st:all-MiniLM-L6-v2"
 NONE_LLM = "none"
-BACKENDS = ("milamem", "example")
+# "milamem" is the name the app and CLI have always passed; it now means
+# skink-memory's own engine, derived from MilaMem.
+BACKENDS = ("milamem",)
 
 
 def ensure_local_model_cache_env(storage_dir: Path) -> None:
@@ -29,13 +31,8 @@ def build_memory_system(
     storage_dir.mkdir(parents=True, exist_ok=True)
     ensure_local_model_cache_env(storage_dir)
 
-    if backend == "example":
-        from heams_memory_example.plugin import ExampleMemoryConfig, ExampleMemorySystem
-
-        return ExampleMemorySystem(config=ExampleMemoryConfig(), storage_dir=storage_dir)
-
     from skink_memory.milamem_config import override_milamem_models
-    from heams_memory_milamem.milamem import MilaMemConfig, MilaMemMemorySystem
+    from skink_memory.engine.milamem import MilaMemConfig, MilaMemMemorySystem
 
     config = override_milamem_models(MilaMemConfig(), llm=llm, embedding=embedding)
     _warm_embedder(config.recall_strategy.embed_model)
@@ -60,6 +57,6 @@ def _warm_embedder(embed_model: str) -> None:
     if not embed_model.startswith(_SENTENCE_TRANSFORMERS_PREFIX):
         return
 
-    from heams_memory_milamem.recall_strategies import embed_texts
+    from skink_memory.engine.recall_strategies import embed_texts
 
     embed_texts(embed_model, ["warm up the embedding model"])

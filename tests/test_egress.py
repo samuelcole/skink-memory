@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from heams_memory_milamem.recall_strategies import RecallStrategyKind
+from skink_memory.engine.recall_strategies import RecallStrategyKind
 
 from skink_memory.backends import DEFAULT_EMBEDDING, build_memory_system
 from skink_memory.provenance import PROVENANCE_META_KEY
@@ -33,7 +33,7 @@ def test_llm_none_resolves_to_only_local_model_ids(tmp_path):
 
 
 def test_llm_none_never_constructs_an_llm_client(tmp_path, monkeypatch):
-    import heams_memory_milamem.model_calls as model_calls
+    import skink_memory.engine.model_calls as model_calls
 
     def _forbidden_completion(*args, **kwargs):
         raise AssertionError("an LLM client was constructed under --llm none")

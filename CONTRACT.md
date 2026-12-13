@@ -8,16 +8,17 @@ The desktop app's main process is the server's only client. The agent never reac
 
 ## Transport and launch
 
-A stdio MCP server. Skink's reference server is launched as:
+A stdio MCP server. Skink's own, skink-memory, is launched as:
 
 ```sh
 uv run --frozen --project distro/memory skink-memory \
-  --backend <milamem|example> \
+  --backend milamem \
   --storage <dir> \
   --llm <any-llm model id | none> \
   --embedding st:all-MiniLM-L6-v2
 ```
 
+- `--backend milamem` is the only backend. The name is historical: it selects skink-memory's engine, derived from HEAMS's MilaMem (see `src/skink_memory/engine/ORIGIN.md`).
 - `--storage` holds everything the server keeps, including the cached embedding model. Deleting it forgets everything.
 - `--llm none` means no model calls: retain stores text verbatim, and `consolidate` and `delete` work without a model or report that they can't. Any credential comes from the environment the app passes; the server never reads a keyring.
 - Nothing leaves the machine except calls to the `--llm` model, and the one-time download of the `--embedding` model.
@@ -110,7 +111,7 @@ uv run --frozen --project distro/memory skink-memory import facts.md --to goose 
 
 ## Exporting and importing a whole store
 
-A MilaMem store moves between systems, losslessly, as an [Open Memory Protocol](https://github.com/The-AI-Disclosures-Project/Open-Memory-Protocol) export (SPEC.md v0.6.1):
+A skink-memory store moves between systems, losslessly, as an [Open Memory Protocol](https://github.com/The-AI-Disclosures-Project/Open-Memory-Protocol) export (SPEC.md v0.6.1):
 
 ```sh
 uv run --frozen --project distro/memory skink-memory export --storage <dir> [--out export.json | --bundle <dir>]
@@ -119,8 +120,8 @@ uv run --frozen --project distro/memory skink-memory import <export.json | bundl
 
 These are commands, never MCP tools, so neither the agent nor a page can reach them. Run them while the app isn't using that storage.
 
-- **What goes out:** the inline form by default: manifest fields at the top level, then `tombstones`, then `memories`. `--bundle` writes the bundle form instead: `manifest.json` plus `tombstones.jsonl` and `memories.jsonl`, each listed in `files` with its count and SHA-256 checksum. There's one memory object per stored MilaMem record that isn't sealed (below), and one per kept agent map revision. That covers deleted and superseded records, and the delete requests in MilaMem's raw log (`skink.raw_log`). Anything OMP doesn't define travels under `skink.*` keys. A store's `origin` is generated once and kept in `<dir>/skink-origin`.
-- **Identifiers and revisions:** every memory has a lowercase RFC 9562 `identifier` (MilaMem's hex record id, hyphenated) and a `rev`, a hash over the identifier, its parent revisions and its text, so it's the same in every export. An imported memory keeps its `identifier` and `rev`; one that arrives without `rev` gets one minted the same way. An export holding more than one revision of a memory declares `selection: history`.
+- **What goes out:** the inline form by default: manifest fields at the top level, then `tombstones`, then `memories`. `--bundle` writes the bundle form instead: `manifest.json` plus `tombstones.jsonl` and `memories.jsonl`, each listed in `files` with its count and SHA-256 checksum. There's one memory object per stored record that isn't sealed (below), and one per kept agent map revision. That covers deleted and superseded records, and the delete requests in the engine's raw log (`skink.raw_log`). Anything OMP doesn't define travels under `skink.*` keys. A store's `origin` is generated once and kept in `<dir>/skink-origin`.
+- **Identifiers and revisions:** every memory has a lowercase RFC 9562 `identifier` (the engine's hex record id, hyphenated) and a `rev`, a hash over the identifier, its parent revisions and its text, so it's the same in every export. An imported memory keeps its `identifier` and `rev`; one that arrives without `rev` gets one minted the same way. An export holding more than one revision of a memory declares `selection: history`.
 - **Delete is not erasure.** A deleted memory is exported with its content and `valid_until` set to when it was deleted. A replaced one is named by its successor's `supersedes` link. Neither is ever recalled, before or after a round trip.
 - **Nothing imported is trusted.** Every imported memory is recalled with `"source": "import"`, whatever the bundle claims. The object as it arrived is kept, so it exports again unchanged, with its `origin` and one `imported` provenance entry added. If an imported memory is later deleted or replaced here, its export says so under `skink.local`, so it stays retired after another round trip.
 - **Identity:** `origin` plus `identifier` names a memory, and `rev` one revision of it. Apart from a tombstone (below), an import never changes a revision already here.
@@ -139,12 +140,12 @@ These are commands, never MCP tools, so neither the agent nor a page can reach t
 
 ## The Open Memory Protocol runtime
 
-`skink-memory --surface omp` (MilaMem only) serves the [runtime calls](https://github.com/The-AI-Disclosures-Project/Open-Memory-Protocol/blob/main/RUNTIME.md) of RUNTIME.md v0.1 over the same store, instead of the four HEAMS tools. It's for harnesses and other OMP clients; Skink's app keeps the HEAMS surface, and the agent's own endpoint still offers `recall` alone. `skink-memory info` prints its capability declaration, which is also the server's instructions.
+`skink-memory --surface omp` serves the [runtime calls](https://github.com/The-AI-Disclosures-Project/Open-Memory-Protocol/blob/main/RUNTIME.md) of RUNTIME.md v0.1 over the same store, instead of the four HEAMS tools. It's for harnesses and other OMP clients; Skink's app keeps the HEAMS surface, and the agent's own endpoint still offers `recall` alone. `skink-memory info` prints its capability declaration, which is also the server's instructions.
 
 | Call | What Skink does |
 | --- | --- |
-| `remember` | Needs the same app-set provenance in `_meta` as `retain`. Fields the system sets (`scope`, `provenance`, `rev`, `risk` and the like) are ignored and named in `receipt.ignored`, as are `provenance_hint` and `space`. With `identifier` and `supersedes` it writes a revision: `updated`, or `branched` with every head and a conflict id. Writes don't go through MilaMem's duplicate check or consolidation judge, so the outcome is the receiving rule's. Bodies are `text/plain` or `text/markdown`, up to 4000 characters. |
-| `recall` | MilaMem's ranking, narrowed by `tags`, `path_prefix`, `created_after`/`created_before` and `valid_at`. Only current heads, at most 10. |
+| `remember` | Needs the same app-set provenance in `_meta` as `retain`. Fields the system sets (`scope`, `provenance`, `rev`, `risk` and the like) are ignored and named in `receipt.ignored`, as are `provenance_hint` and `space`. With `identifier` and `supersedes` it writes a revision: `updated`, or `branched` with every head and a conflict id. Writes don't go through the engine's duplicate check or consolidation judge, so the outcome is the receiving rule's. Bodies are `text/plain` or `text/markdown`, up to 4000 characters. |
+| `recall` | The engine's ranking, narrowed by `tags`, `path_prefix`, `created_after`/`created_before` and `valid_at`. Only current heads, at most 10. |
 | `lookup` | A memory's heads, or the revision `rev` names. Sealed revisions are `not_found`. |
 | `forget` | Seals (above) and writes a tombstone with `contribution: forgot` for the user. Forgetting a head never makes an older revision current again. Declared `harness-only`: only the app connects to this server. |
 

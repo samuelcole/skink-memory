@@ -3,9 +3,9 @@ revision = 5
 requires-python = ">=3.12.6"
 resolution-markers = [
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'win32'",
+    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'win32'",
     "python_full_version == '3.14.*' and platform_python_implementation != 'PyPy' and sys_platform == 'win32'",
     "python_full_version >= '3.14' and platform_python_implementation == 'PyPy' and sys_platform == 'win32'",
-    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'win32'",
     "python_full_version == '3.14.*' and platform_python_implementation != 'PyPy' and sys_platform != 'win32'",
     "python_full_version >= '3.14' and platform_python_implementation == 'PyPy' and sys_platform != 'win32'",
     "python_full_version < '3.14' and sys_platform == 'win32'",
@@ -587,14 +587,6 @@ dependencies = [
     { name = "pydantic" },
     { name = "pydantic-settings" },
     { name = "pyyaml" },
-]
-
-[[package]]
-name = "heams-memory-example"
-version = "1.0.0"
-source = { git = "https://github.com/milatechtransfer/heams?subdirectory=memory_plugins%2Fheams_memory_example&rev=c09771f7978646e90580d974e90d92574eeba66e#c09771f7978646e90580d974e90d92574eeba66e" }
-dependencies = [
-    { name = "heams" },
 ]
 
 [[package]]
@@ -2389,30 +2381,40 @@ name = "skink-memory"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
-    { name = "heams" },
-    { name = "heams-memory-example" },
-    { name = "heams-memory-milamem" },
+    { name = "any-llm-sdk", extra = ["ollama"] },
     { name = "mcp" },
+    { name = "numpy" },
     { name = "pydantic" },
+    { name = "pyyaml" },
+    { name = "rank-bm25" },
+    { name = "sentence-transformers" },
+    { name = "tiktoken" },
 ]
 
 [package.dev-dependencies]
 dev = [
+    { name = "heams" },
+    { name = "heams-memory-milamem" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
 ]
 
 [package.metadata]
 requires-dist = [
-    { name = "heams", git = "https://github.com/milatechtransfer/heams?subdirectory=python_package&rev=c09771f7978646e90580d974e90d92574eeba66e" },
-    { name = "heams-memory-example", git = "https://github.com/milatechtransfer/heams?subdirectory=memory_plugins%2Fheams_memory_example&rev=c09771f7978646e90580d974e90d92574eeba66e" },
-    { name = "heams-memory-milamem", git = "https://github.com/milatechtransfer/heams?subdirectory=memory_plugins%2Fheams_memory_milamem&rev=c09771f7978646e90580d974e90d92574eeba66e" },
+    { name = "any-llm-sdk", extras = ["ollama"], specifier = ">=1.25.0" },
     { name = "mcp", specifier = ">=1.5.0,<2" },
+    { name = "numpy", specifier = ">=2.4.1" },
     { name = "pydantic", specifier = ">=2.12.5" },
+    { name = "pyyaml", specifier = ">=6.0.3" },
+    { name = "rank-bm25", specifier = ">=0.2.2" },
+    { name = "sentence-transformers", specifier = ">=3.0.0" },
+    { name = "tiktoken", specifier = ">=0.7.0" },
 ]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "heams", git = "https://github.com/milatechtransfer/heams?subdirectory=python_package&rev=c09771f7978646e90580d974e90d92574eeba66e" },
+    { name = "heams-memory-milamem", git = "https://github.com/milatechtransfer/heams?subdirectory=memory_plugins%2Fheams_memory_milamem&rev=c09771f7978646e90580d974e90d92574eeba66e" },
     { name = "pytest", specifier = ">=8.3.0" },
     { name = "pytest-asyncio", specifier = ">=0.24.0" },
 ]

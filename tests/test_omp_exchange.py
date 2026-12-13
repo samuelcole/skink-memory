@@ -188,12 +188,12 @@ def test_superseded_memory_keeps_its_successor_link_and_raw_source(tmp_path):
 def _supersede(storage: Path, *, old: str, new: str) -> None:
     """Writes a superseding record the way MilaMem's consolidation does,
     without needing a model."""
-    from heams_memory_milamem.design.storage_type.canonical_projection import (
+    from skink_memory.engine.design.storage_type.canonical_projection import (
         CanonicalMemoryProvenance,
         CanonicalMemoryRecord,
     )
-    from heams_memory_milamem.design.storage_type.raw_records import RawMemoryRecord
-    from heams_memory_milamem.design.storage_type.repository import (
+    from skink_memory.engine.design.storage_type.raw_records import RawMemoryRecord
+    from skink_memory.engine.design.storage_type.repository import (
         load_canonical_store,
         load_raw_store,
         save_canonical_store,
@@ -563,7 +563,7 @@ def test_local_state_fields_are_validated(tmp_path):
 
 
 def test_imported_memories_are_queued_for_consolidation(tmp_path):
-    from heams_memory_milamem.design.storage_type.repository import load_canonical_store
+    from skink_memory.engine.design.storage_type.repository import load_canonical_store
 
     storage = tmp_path / "storage"
     receipt = import_bundle(_foreign_bundle([_foreign("c-1", "The user rows on Sundays.")]), storage)
@@ -584,7 +584,7 @@ def test_native_memory_superseded_by_an_import_keeps_its_lineage(tmp_path):
 
 
 def _point_supersession(storage: Path, *, old: str, new: str) -> None:
-    from heams_memory_milamem.design.storage_type.repository import load_canonical_store, save_canonical_store
+    from skink_memory.engine.design.storage_type.repository import load_canonical_store, save_canonical_store
 
     path = str(storage / "canonical.json")
     canonical = load_canonical_store(path, schema_version=1)

@@ -6,7 +6,7 @@ import pytest
 
 from conftest import mcp_client
 
-BACKENDS = ["milamem", "example"]
+BACKENDS = ["milamem"]
 
 
 def _provenance(**overrides):

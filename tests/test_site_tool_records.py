@@ -27,7 +27,7 @@ async def _put(session, name="search_catalog", body=None, origin=SHOP):
 
 
 async def test_a_tool_round_trips_by_site_and_name_and_keeps_its_revisions(tmp_path):
-    async with mcp_client(backend="example", storage=tmp_path) as session:
+    async with mcp_client(backend="milamem", storage=tmp_path) as session:
         assert not (await _put(session)).isError
         await _put(session, body=_tool("return 2;"))
         await _put(session, name="find_orders")
@@ -46,12 +46,12 @@ async def test_a_tool_round_trips_by_site_and_name_and_keeps_its_revisions(tmp_p
 
 @pytest.mark.parametrize("name", ["", "Search", "has space", "x" * 49, "../etc"])
 async def test_a_tool_name_is_a_plain_identifier(tmp_path, name):
-    async with mcp_client(backend="example", storage=tmp_path) as session:
+    async with mcp_client(backend="milamem", storage=tmp_path) as session:
         assert (await _put(session, name=name)).isError
 
 
 async def test_an_oversized_tool_and_one_without_provenance_are_refused(tmp_path):
-    async with mcp_client(backend="example", storage=tmp_path) as session:
+    async with mcp_client(backend="milamem", storage=tmp_path) as session:
         assert (await _put(session, body=_tool("x" * 20_000))).isError
         bare = await session.call_tool("site_tool_put", {"origin": SHOP, "name": "t", "body": _tool()})
         assert bare.isError

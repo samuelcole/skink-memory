@@ -34,7 +34,7 @@ async def _put(session, body, origin=SHOP, **provenance):
 
 
 async def test_the_server_lists_the_map_tools_beside_the_memory_tools(tmp_path):
-    async with mcp_client(backend="example", storage=tmp_path) as session:
+    async with mcp_client(backend="milamem", storage=tmp_path) as session:
         tools = {tool.name: tool for tool in (await session.list_tools()).tools}
         assert MAP_TOOLS | {"retain", "recall", "delete", "consolidate"} == set(tools)
         for name in MAP_TOOLS:
@@ -42,7 +42,7 @@ async def test_the_server_lists_the_map_tools_beside_the_memory_tools(tmp_path):
 
 
 async def test_a_map_round_trips_with_its_site_and_provenance(tmp_path):
-    async with mcp_client(backend="example", storage=tmp_path) as session:
+    async with mcp_client(backend="milamem", storage=tmp_path) as session:
         stored = await _put(session, _map(), chat_id="chat-7")
         assert stored.structuredContent == {"stored": True}
 
@@ -61,7 +61,7 @@ async def test_a_map_round_trips_with_its_site_and_provenance(tmp_path):
 
 
 async def test_relearning_a_site_is_a_revision_of_the_same_record(tmp_path):
-    async with mcp_client(backend="example", storage=tmp_path) as session:
+    async with mcp_client(backend="milamem", storage=tmp_path) as session:
         await _put(session, _map("Events"))
         first = (await session.call_tool("map_get", {"origin": SHOP})).structuredContent["map"]
 
@@ -81,7 +81,7 @@ async def test_relearning_a_site_is_a_revision_of_the_same_record(tmp_path):
 
 
 async def test_the_users_own_edit_is_kept_as_a_revision_marked_as_theirs(tmp_path):
-    async with mcp_client(backend="example", storage=tmp_path) as session:
+    async with mcp_client(backend="milamem", storage=tmp_path) as session:
         await _put(session, _map("Events"))
         await _put(session, _map("Talks and readings"), source="user_edited")
         current = (await session.call_tool("map_get", {"origin": SHOP})).structuredContent["map"]
@@ -93,7 +93,7 @@ async def test_the_users_own_edit_is_kept_as_a_revision_marked_as_theirs(tmp_pat
 
 
 async def test_a_site_keeps_its_last_twenty_revisions(tmp_path):
-    async with mcp_client(backend="example", storage=tmp_path) as session:
+    async with mcp_client(backend="milamem", storage=tmp_path) as session:
         for i in range(25):
             await _put(session, _map(f"Events {i}"))
     record = json.loads(next((tmp_path / "agent-maps").glob("*.json")).read_text())
@@ -102,7 +102,7 @@ async def test_a_site_keeps_its_last_twenty_revisions(tmp_path):
 
 
 async def test_deleting_a_map_hides_it_but_keeps_what_it_was(tmp_path):
-    async with mcp_client(backend="example", storage=tmp_path) as session:
+    async with mcp_client(backend="milamem", storage=tmp_path) as session:
         await _put(session, _map())
         deleted = await session.call_tool("map_delete", {"origin": SHOP})
         assert deleted.structuredContent == {"deleted": True}
@@ -126,7 +126,7 @@ async def test_deleting_a_map_hides_it_but_keeps_what_it_was(tmp_path):
     [None, {"source": "import", "chat_id": "import", "at": "2026-12-06T00:00:00Z"}, {"source": "page"}],
 )
 async def test_a_map_without_app_provenance_is_refused(tmp_path, provenance):
-    async with mcp_client(backend="example", storage=tmp_path) as session:
+    async with mcp_client(backend="milamem", storage=tmp_path) as session:
         meta = {"skink/provenance": provenance} if provenance is not None else None
         result = await session.call_tool("map_put", {"origin": SHOP, "body": _map()}, meta=meta)
         assert result.isError
@@ -137,19 +137,18 @@ async def test_a_map_without_app_provenance_is_refused(tmp_path, provenance):
     "origin", ["https://shop.example/events", "file:///etc", "shop.example", "https://shop.example/"]
 )
 async def test_a_map_is_keyed_by_a_bare_web_origin(tmp_path, origin):
-    async with mcp_client(backend="example", storage=tmp_path) as session:
+    async with mcp_client(backend="milamem", storage=tmp_path) as session:
         assert (await _put(session, _map(), origin=origin)).isError
 
 
 async def test_an_oversized_map_is_refused(tmp_path):
-    async with mcp_client(backend="example", storage=tmp_path) as session:
+    async with mcp_client(backend="milamem", storage=tmp_path) as session:
         body = {"version": 1, "sections": [{"id": "x", "title": "x" * 70000}], "workflows": []}
         assert (await _put(session, body)).isError
 
 
-@pytest.mark.parametrize("backend", ["milamem", "example"])
-async def test_a_map_never_appears_in_recall(tmp_path, backend):
-    async with mcp_client(backend=backend, storage=tmp_path) as session:
+async def test_a_map_never_appears_in_recall(tmp_path):
+    async with mcp_client(backend="milamem", storage=tmp_path) as session:
         await _put(session, _map("Poetry night at the lantern bookshop"))
         recalled = await session.call_tool("recall", {"query": "poetry night lantern bookshop"})
         assert recalled.structuredContent["memories"] == []

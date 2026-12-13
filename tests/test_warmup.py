@@ -9,7 +9,7 @@ from __future__ import annotations
 import time
 from datetime import datetime, timezone
 
-import heams_memory_milamem.recall_strategies as recall_strategies
+import skink_memory.engine.recall_strategies as recall_strategies
 
 from skink_memory.backends import DEFAULT_EMBEDDING, build_memory_system
 from skink_memory.provenance import PROVENANCE_META_KEY
