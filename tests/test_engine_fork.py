@@ -88,10 +88,21 @@ def _stock_milamem(storage: Path):
     return MilaMemMemorySystem(config=config, storage_dir=storage)
 
 
-def _parsed(rendered: list[str]) -> list[dict]:
+def _parsed(rendered: list[str], scores: list[float | None]) -> list[dict]:
     from skink_memory.server import _parse_rendered_entry
 
-    return [_parse_rendered_entry(entry) for entry in rendered]
+    parsed = [_parse_rendered_entry(entry) for entry in rendered]
+    for entry, score in zip(parsed, scores, strict=True):
+        if score is not None:
+            entry["score"] = score
+    return parsed
+
+
+def _stock_recall(stock, query: str, top_k: int) -> list[dict]:
+    """Stock MilaMem's `recall` returns strings only; its scores are in the
+    result `_recall_impl` hands the logger."""
+    result = stock._recall_impl(query, top_k)
+    return _parsed(result.value, result.result.get("scores") or [None] * len(result.value))
 
 
 def _without_scores(memories: list[dict]) -> list[dict]:
@@ -100,9 +111,9 @@ def _without_scores(memories: list[dict]) -> list[dict]:
 
 def _assert_same_recall(expected: list[dict], actual: list[dict]) -> None:
     assert _without_scores(actual) == _without_scores(expected)
+    assert all("score" in memory for memory in expected)
     for want, got in zip(expected, actual):
-        if "score" in want:
-            assert got["score"] == pytest.approx(want["score"], abs=1e-6)
+        assert got["score"] == pytest.approx(want["score"], abs=1e-6)
 
 
 def test_the_runtime_never_imports_heams(tmp_path):
@@ -138,7 +149,7 @@ async def test_a_store_stock_milamem_wrote_recalls_the_same_in_skink_memory(tmp_
     for index, (content, source, site) in enumerate(RECORDS):
         stock.retain(content=content, metadata={"skink/provenance": _provenance(index, source, site)})
     stock.delete(DELETED)
-    expected = {query: _parsed(stock.recall(query=query, top_k=10)) for query in QUERIES}
+    expected = {query: _stock_recall(stock, query, 10) for query in QUERIES}
     assert all(expected.values())
     assert all(memory["content"] != DELETED for memories in expected.values() for memory in memories)
     del stock
@@ -168,4 +179,4 @@ async def test_a_store_skink_memory_wrote_recalls_the_same_in_stock_milamem(tmp_
 
     stock = _stock_milamem(tmp_path)
     for query in QUERIES:
-        _assert_same_recall(expected[query], _parsed(stock.recall(query=query, top_k=10)))
+        _assert_same_recall(expected[query], _stock_recall(stock, query, 10))

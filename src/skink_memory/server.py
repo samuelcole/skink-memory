@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import anyio
 import anyio.lowlevel
@@ -30,6 +30,10 @@ from skink_memory.provenance import (
     validate_mcp_provenance,
 )
 from skink_memory.sampling import ClientModel
+
+if TYPE_CHECKING:
+    # Imported lazily at run time: backends.py sets the model cache first.
+    from skink_memory.engine.milamem import MilaMemMemorySystem
 
 RECALL_TOP_K_DEFAULT = 5
 
@@ -232,11 +236,16 @@ def _retain_provenance(server: "mcp.server.lowlevel.Server") -> tuple[Any, str |
     return provenance, validate_mcp_provenance(provenance)
 
 
-def _handle_recall(memory: BaseMemorySystem, arguments: dict[str, Any]):
+def _handle_recall(memory: MilaMemMemorySystem, arguments: dict[str, Any]):
     top_k = arguments.get("top_k", RECALL_TOP_K_DEFAULT)
-    rendered = memory.recall(query=arguments["query"], top_k=top_k)
     with_source = arguments.get("with_source") is True
-    return {"memories": [_parse_rendered_entry(entry, with_source=with_source) for entry in rendered]}
+    memories = []
+    for rendered, score in memory.recall_scored(query=arguments["query"], top_k=top_k):
+        entry = _parse_rendered_entry(rendered, with_source=with_source)
+        if score is not None:
+            entry["score"] = float(score)
+        memories.append(entry)
+    return {"memories": memories}
 
 
 

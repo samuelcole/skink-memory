@@ -64,6 +64,7 @@ Every `retain` call must carry provenance in the request's `_meta`, set by the a
 | `map_get`, `map_put`, `map_delete`, `map_list`, `site_tool_get`, `site_tool_put`, `site_tool_delete` | see [Agent maps](#agent-maps) | |
 
 - `source` is the message a memory was written from, as the user typed it. It's returned only with `with_source: true`, and only for a memory written from a message. The app asks for it only for the agent's own recall, never for turn memory.
+- `score` is how relevant the memory is to the query, as the server measures it; skink-memory sends the cosine similarity of their embeddings. Turn memory leaves out a memory scoring under its floor, so a server whose scores run on another scale should leave `score` out, and its memories are then never filtered.
 - `recall` returns memories most relevant first. The app applies its own limits in that order, then shows the agent what's left newest first, by provenance `at`, so a later memory leads: a user overrides or retracts a memory by saying something newer. An imported memory is dated when it was imported.
 - Every input schema sets `additionalProperties: false`.
 - Content over a limit is refused, not truncated.

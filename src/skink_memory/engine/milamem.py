@@ -457,6 +457,39 @@ class MilaMemMemorySystem(BaseMemorySystem):
             result=result,
         )
 
+    def recall_scored(
+        self, query: str = "", top_k: int | None = None
+    ) -> list[tuple[str, float | None]]:
+        """Skink: `recall`, with each memory's relevance score beside it.
+
+        The app keeps a memory out of a turn when it scores under a floor.
+        Logged like `recall`; a failure returns nothing rather than an error
+        string dressed as a memory."""
+        limit = top_k if top_k is not None else self.config.top_k
+        size = self._memory_size_proxy({"query": query, "top_k": top_k})
+        scores: list[float | None] = []
+
+        def operation() -> MemoryOperationResult:
+            result = self._recall_impl(query, limit)
+            scores[:] = result.result.get("scores") or [None] * len(result.value)
+            return result
+
+        rendered = self._run_logged_operation(
+            operation_type="recall",
+            payload={
+                "query": query,
+                "requested_top_k": top_k,
+                "effective_top_k": limit,
+                "payload_size_chars": size,
+                "payload_size_bytes": size,
+            },
+            operation=operation,
+            on_error=lambda exc: MemoryOperationResult(
+                value=[], result={"returned_items": [], "result_count": 0}, error=str(exc)
+            ),
+        )
+        return list(zip(rendered, scores))
+
     @model_calls.counted
     def _recall_impl(
         self,
