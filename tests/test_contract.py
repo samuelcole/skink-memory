@@ -170,3 +170,76 @@ async def test_errors_have_no_traceback(tmp_path, backend):
         text = result.content[0].text
         assert "Traceback" not in text
         assert len(text) < 200
+
+
+def _conversation(**overrides):
+    base = {"id": "conv-2026-12-04-fred", "title": "Call with Fred", "lines": [3, 7]}
+    base.update(overrides)
+    return base
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_retain_accepts_a_conversation_observation_with_its_source(tmp_path, backend):
+    """SKK-165: what Skink heard in a conversation the user let it observe.
+    App-set only, like observed and inferred, and recalled with the
+    conversation and line span it came from, so the agent can cite it."""
+    provenance = _provenance(source="conversation", conversation=_conversation())
+    async with mcp_client(backend=backend, storage=tmp_path) as session:
+        stored = await session.call_tool(
+            "retain",
+            {"content": "Fred: the grant deadline moved to January 15."},
+            meta={"skink/provenance": provenance},
+        )
+        assert stored.structuredContent == {"stored": True}
+
+        recalled = await session.call_tool("recall", {"query": "grant deadline"})
+        memories = recalled.structuredContent["memories"]
+        assert len(memories) == 1
+        assert memories[0]["provenance"] == provenance
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize(
+    "bad_conversation",
+    [
+        None,
+        "conv-1",
+        {"title": "no id", "lines": [1, 2]},
+        {"id": "", "title": "empty id", "lines": [1, 2]},
+        {"id": "conv-1", "title": "no lines"},
+        {"id": "conv-1", "title": "backwards", "lines": [5, 2]},
+        {"id": "conv-1", "title": "not ints", "lines": ["1", "2"]},
+        {"id": "conv-1", "title": "bools", "lines": [True, True]},
+    ],
+)
+async def test_retain_refuses_a_conversation_observation_without_a_conversation_reference(
+    tmp_path, backend, bad_conversation
+):
+    async with mcp_client(backend=backend, storage=tmp_path) as session:
+        result = await session.call_tool(
+            "retain",
+            {"content": "an unattributed conversation fact"},
+            meta={
+                "skink/provenance": _provenance(
+                    source="conversation", conversation=bad_conversation
+                )
+            },
+        )
+        assert result.isError
+
+        recalled = await session.call_tool("recall", {"query": "unattributed"})
+        assert recalled.structuredContent["memories"] == []
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_retain_refuses_a_conversation_observation_with_a_site(tmp_path, backend):
+    """A conversation isn't a web page: its provenance names the conversation,
+    and site stays null (CONTRACT.md)."""
+    provenance = _provenance(
+        source="conversation", site="https://example.com", conversation=_conversation()
+    )
+    async with mcp_client(backend=backend, storage=tmp_path) as session:
+        result = await session.call_tool(
+            "retain", {"content": "a conversation fact with a site"}, meta={"skink/provenance": provenance}
+        )
+        assert result.isError

@@ -11,14 +11,16 @@ PROVENANCE_META_KEY = "skink/provenance"
 REQUIRED_KEYS = ("source", "chat_id", "at", "site", "fragment")
 
 
-MCP_RETAIN_SOURCES = ("user_turn", "observed", "inferred")
+MCP_RETAIN_SOURCES = ("user_turn", "observed", "inferred", "conversation")
 
 
 def validate_mcp_provenance(value: Any) -> str | None:
     """Returns a refusal reason, or None if `value` is provenance a retain call
     reached over MCP may store. Over MCP, only `source` in MCP_RETAIN_SOURCES is
-    allowed: `user_turn` for what the user typed, and `observed`/`inferred` for
-    what the app learned from the user's own browsing (SKK-57). All three are
+    allowed: `user_turn` for what the user typed, `observed`/`inferred` for
+    what the app learned from the user's own browsing (SKK-57), and
+    `conversation` for what it heard in a conversation the user let it
+    observe (SKK-165). All four are
     app-set only: the agent's own endpoint offers `recall` alone, never
     `retain` (distro/memory/CONTRACT.md), so a model can never claim one."""
     reason = _validate_shape(value)
@@ -34,7 +36,33 @@ def validate_mcp_provenance(value: Any) -> str | None:
                 "observed/inferred provenance requires site to be a bare http(s) "
                 "origin, such as https://example.com"
             )
+    if source == "conversation" and (
+        value.get("site") is not None or not _valid_conversation(value.get("conversation"))
+    ):
+        return (
+            "conversation provenance requires site null and conversation: "
+            "{id, title, lines: [first, last]} naming where it was heard"
+        )
     return None
+
+
+def _valid_conversation(value: Any) -> bool:
+    """SKK-165: what Skink heard in a conversation the user let it observe
+    must say which conversation, and which lines, so a recollection can be
+    traced back to what was actually said."""
+    if not isinstance(value, dict):
+        return False
+    conversation_id, title, lines = value.get("id"), value.get("title"), value.get("lines")
+    if not isinstance(conversation_id, str) or not conversation_id:
+        return False
+    if not isinstance(title, str):
+        return False
+    if not isinstance(lines, list) or len(lines) != 2:
+        return False
+    first, last = lines
+    if any(isinstance(n, bool) or not isinstance(n, int) for n in (first, last)):
+        return False
+    return 0 <= first <= last
 
 
 def _validate_shape(value: Any) -> str | None:
