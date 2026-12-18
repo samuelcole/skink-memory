@@ -12,6 +12,8 @@ dependencies = [
     "rank-bm25>=0.2.2",
     "sentence-transformers>=3.0.0",
     "tiktoken>=0.7.0",
+    # Listed only to take Linux builds from PyTorch's CPU index (below).
+    "torch>=2.15.0",
 ]
 
 [project.scripts]
@@ -32,6 +34,14 @@ where = ["src"]
 [tool.uv.sources]
 heams = { git = "https://github.com/milatechtransfer/heams", rev = "c09771f7978646e90580d974e90d92574eeba66e", subdirectory = "python_package" }
 heams-memory-milamem = { git = "https://github.com/milatechtransfer/heams", rev = "c09771f7978646e90580d974e90d92574eeba66e", subdirectory = "memory_plugins/heams_memory_milamem" }
+# The embedding model runs on the CPU. PyPI's Linux torch adds about 3 GB of
+# CUDA libraries that would never load.
+torch = { index = "pytorch-cpu", marker = "sys_platform == 'linux'" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
 
 [dependency-groups]
 dev = [
