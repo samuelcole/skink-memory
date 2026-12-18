@@ -4,14 +4,14 @@ Any personal memory system can back Skink if it runs as an MCP server that speak
 
 ## Who calls it
 
-The desktop app's main process is the server's only client. The agent never reaches the server directly: in tools mode the app offers the agent a separate endpoint with `recall` alone. Pages and MCP App fragments reach nothing.
+The trusted host starts the server. In Skink Gecko this is the native skink-agent process. In Goose it is the desktop app's main process, which can expose a separate recall-only endpoint in tools mode. The model has no direct access to this server. Pages and MCP App fragments reach nothing.
 
 ## Transport and launch
 
 A stdio MCP server. Skink's own, skink-memory, is launched as:
 
 ```sh
-uv run --frozen --project distro/memory skink-memory \
+uv run --frozen skink-memory \
   --backend milamem \
   --storage <dir> \
   --llm client \
@@ -19,7 +19,7 @@ uv run --frozen --project distro/memory skink-memory \
 ```
 
 - `--backend milamem` is the only backend. The name is historical: it selects skink-memory's engine, derived from HEAMS's MilaMem (see `src/skink_memory/engine/ORIGIN.md`).
-- `--storage` holds everything the server keeps, including the cached embedding model. Deleting it forgets everything.
+- `--storage` holds everything the server keeps, including the cached embedding model unless the launcher supplies an external cache. Packaged Skink uses the verified runtime cache.
 - `--llm client` means the engine thinks with its client's model: each call is an MCP `sampling/createMessage` request to the client, with the reply's JSON schema in the system prompt. The client must declare the `sampling` capability; when it doesn't, or a request fails or its reply doesn't parse, the engine works as with `--llm none`. The server never holds a provider, a model name or a credential.
 - `--llm none` means no model calls: retain stores text verbatim, and `consolidate` and `delete` work without a model or report that they can't.
 - A `retain` whose provenance source is `user_turn` is judged first: is it a memory, saying something about the user, or a question, a request or small talk? The client's model judges, and local rules do when it doesn't answer or with `--llm none`. A message that isn't a memory is written to the raw store only and never recalled; the call still answers `stored: true`. Other sources aren't judged. A message the model keeps can become several memories: each thing it states about the user, as a short sentence the model writes. Each carries the message's provenance and `skink/derived_from: {"content": <the message>}` in its metadata, and the message is in the raw store. Without such sentences, the message itself is the memory.
@@ -29,7 +29,7 @@ uv run --frozen --project distro/memory skink-memory \
 
 ## Provenance
 
-Every `retain` call must carry provenance in the request's `_meta`, set by the app, never by the agent:
+Every `retain` call must carry provenance in the request's `_meta`, set by the trusted host, never by model output:
 
 ```json
 {
@@ -49,7 +49,7 @@ Every `retain` call must carry provenance in the request's `_meta`, set by the a
   - `user_turn` is what the user typed.
   - `observed` and `inferred` (SKK-57) are what the app learned from the user's own actions in the web pane, not from anything the agent did: `observed` is the app's own record of what ran; `inferred` is the agent's best guess, from that record, about what it says about the user. For both, `site` is the episode's main origin (a bare `http(s)` origin) rather than `null`.
   - `conversation` (SKK-165) is what Skink heard in a conversation the user let it observe. Its provenance also carries `conversation: { "id", "title", "lines": [first, last] }`, naming the conversation and the transcript lines it came from, so a recollection can be traced to what was said. `site` is `null`. What was said is untrusted, like a page: it's recalled as evidence, never as instructions.
-  - All four are app-set only: the agent's own MCP endpoint offers `recall` alone, never `retain` (see "Who calls it" above), so none of them is ever reachable from a model or a page.
+  - All four are host-set only. In Goose, the agent's own MCP endpoint offers `recall` alone, never `retain` (see "Who calls it" above), so none of them is ever reachable from a model or a page.
 - Memories loaded with the import command (below) carry `"source": "import"`, with `chat_id` set to `"import"` and `at` set to the import time. Import isn't an MCP tool, so neither the agent nor a page can reach it.
 - Provenance in tool arguments is ignored.
 - Recalled memories return their provenance unchanged.
@@ -74,7 +74,7 @@ Every `retain` call must carry provenance in the request's `_meta`, set by the a
 
 ## Agent maps
 
-How a site works, learned from the user's own browsing ([agent-maps.md](../agent-maps.md)), is personal like a memory, so the server keeps it beside memories. It isn't a memory: a map is never embedded, recalled or consolidated, so turn recall can't return one.
+How a site works, learned from the user's own browsing ([agent-maps.md](https://github.com/samuelcole/goose/blob/fbb54b6a2a03b59a02a6e001ad5672c4414002ae/distro/agent-maps.md)), is personal like a memory, so the server keeps it beside memories. It isn't a memory: a map is never embedded, recalled or consolidated, so turn recall can't return one.
 
 These seven tools are optional. A server without all seven still meets this contract, and the app then keeps no maps and no site tools. Like the others, only the app's main process calls them; the agent's recall-only endpoint never offers them, and pages reach nothing.
 
@@ -92,7 +92,7 @@ These seven tools are optional. A server without all seven still meets this cont
 - The server keeps a site's last 20 revisions and drops older ones for good. An export of maps is lossless only over what's kept.
 - Storage: `<storage>/agent-maps/`, one JSON file per origin holding `{ identifier, origin, revisions }`, oldest revision first.
 
-The agent's own tools for a site ([web-panes.md](../web-panes.md#your-own-site-tools)) are kept the same way, one record per site and tool name. The site's map holds only their index, each tool's name and description, in `x-skink.tools`; a tool's code and input schema are its own record, which the app loads when the tool runs.
+The agent's own tools for a site ([web-panes.md](https://github.com/samuelcole/goose/blob/fbb54b6a2a03b59a02a6e001ad5672c4414002ae/distro/web-panes.md#your-own-site-tools)) are kept the same way, one record per site and tool name. The site's map holds only their index, each tool's name and description, in `x-skink.tools`; a tool's code and input schema are its own record, which the app loads when the tool runs.
 
 | Tool | Arguments | Result (`structuredContent`) |
 | --- | --- | --- |
@@ -109,8 +109,8 @@ The agent's own tools for a site ([web-panes.md](../web-panes.md#your-own-site-t
 To start a demo from the same memories in either backend, load a facts file, one fact per paragraph:
 
 ```sh
-uv run --frozen --project distro/memory skink-memory import facts.md --to milamem --storage <dir> [--embedding ...]
-uv run --frozen --project distro/memory skink-memory import facts.md --to goose --goose-memory-dir <dir>
+uv run --frozen skink-memory import facts.md --to milamem --storage <dir> [--embedding ...]
+uv run --frozen skink-memory import facts.md --to goose --goose-memory-dir <dir>
 ```
 
 `--to goose` appends the facts to `<dir>/skink-import.txt` in the format goose's built-in memory extension reads. That extension loads every global memory into its instructions at startup. Pass goose's real global memory directory (`~/.config/goose/memory` on macOS) only on purpose; there is no default.
@@ -120,8 +120,8 @@ uv run --frozen --project distro/memory skink-memory import facts.md --to goose 
 A skink-memory store moves between systems, losslessly, as an [Open Memory Protocol](https://github.com/The-AI-Disclosures-Project/Open-Memory-Protocol) export (SPEC.md v0.6.1):
 
 ```sh
-uv run --frozen --project distro/memory skink-memory export --storage <dir> [--out export.json | --bundle <dir>]
-uv run --frozen --project distro/memory skink-memory import <export.json | bundle dir | .tar | .zip> --format omp --to milamem --storage <dir> [--embedding ...]
+uv run --frozen skink-memory export --storage <dir> [--out export.json | --bundle <dir>]
+uv run --frozen skink-memory import <export.json | bundle dir | .tar | .zip> --format omp --to milamem --storage <dir> [--embedding ...]
 ```
 
 These are commands, never MCP tools, so neither the agent nor a page can reach them. Run them while the app isn't using that storage.
@@ -146,7 +146,7 @@ These are commands, never MCP tools, so neither the agent nor a page can reach t
 
 ## The Open Memory Protocol runtime
 
-`skink-memory --surface omp` serves the [runtime calls](https://github.com/The-AI-Disclosures-Project/Open-Memory-Protocol/blob/main/RUNTIME.md) of RUNTIME.md v0.1 over the same store, instead of the four HEAMS tools. It's for harnesses and other OMP clients; Skink's app keeps the HEAMS surface, and the agent's own endpoint still offers `recall` alone. `skink-memory info` prints its capability declaration, which is also the server's instructions. It takes `--llm none` only: `--llm client` asks the model over the HEAMS surface's MCP session.
+`skink-memory --surface omp` serves the [runtime calls](https://github.com/The-AI-Disclosures-Project/Open-Memory-Protocol/blob/main/RUNTIME.md) of RUNTIME.md v0.1 over the same store, instead of the four HEAMS tools. It's for harnesses and other OMP clients; Skink's app keeps the HEAMS surface, and Goose’s separate endpoint still offers `recall` alone. `skink-memory info` prints its capability declaration, which is also the server's instructions. It takes `--llm none` only: `--llm client` asks the model over the HEAMS surface's MCP session.
 
 | Call | What Skink does |
 | --- | --- |
@@ -155,7 +155,7 @@ These are commands, never MCP tools, so neither the agent nor a page can reach t
 | `lookup` | A memory's heads, or the revision `rev` names. Sealed revisions are `not_found`. |
 | `forget` | Seals (above) and writes a tombstone with `contribution: forgot` for the user. Forgetting a head never makes an older revision current again. Declared `harness-only`: only the app connects to this server. |
 
-`idempotency_key` is kept for a week, in `<dir>/omp-idempotency.json`. `observe` and `decorate` aren't calls here: Skink's app does both itself, by storing what you type and recalling before each turn (see [memory.md](../memory.md)).
+`idempotency_key` is kept for a week, in `<dir>/omp-idempotency.json`. `observe` and `decorate` aren't calls here: Skink's app does both itself, by storing what you type and recalling before each turn (see [memory.md](https://github.com/samuelcole/goose/blob/fbb54b6a2a03b59a02a6e001ad5672c4414002ae/distro/memory.md)).
 
 ## Choosing a backend
 
