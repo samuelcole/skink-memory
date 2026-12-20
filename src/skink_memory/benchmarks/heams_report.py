@@ -148,7 +148,20 @@ def prepare_configs(package: Path, configs: Path, scale: str) -> Path:
     return run_file
 
 
+def experiment_cost(experiment: Path) -> float:
+    """Agent and memory model spend HEAMS priced for this experiment, in USD."""
+    runs = experiment / "runs.jsonl"
+    if not runs.exists():
+        return 0.0
+    return sum(
+        json.loads(line).get("system_metrics", {}).get("total_cost") or 0.0
+        for line in runs.read_text().splitlines()
+        if line.strip()
+    )
+
+
 def write_summary(output_dir: Path, results: Path, commit: str, scale: str) -> Path:
+    total = sum(experiment_cost(path.parent) for path in results.glob("*/runs.jsonl"))
     lines = [
         f"# skink-memory beside stock MilaMem (HEAMS {commit[:7]}, {scale})",
         "",
@@ -156,16 +169,19 @@ def write_summary(output_dir: Path, results: Path, commit: str, scale: str) -> P
         "`_governed` arms add HEAMS's rule-based privacy wrapper. Efficiency (tokens,",
         "cost, latency, storage) is reported inside every benchmark's report.",
         "",
+        f"Model spend HEAMS priced across the run (agent and memory): ${total:.2f}.",
+        "",
     ]
     for dimension, benchmarks in DIMENSIONS:
-        lines += [f"## {dimension}", "", "| Benchmark | Experiment | Status | Report |", "| --- | --- | --- | --- |"]
+        lines += [f"## {dimension}", "", "| Benchmark | Experiment | Status | Cost | Report |", "| --- | --- | --- | --- | --- |"]
         for benchmark in benchmarks:
             for experiment in sorted(results.glob(f"*_{benchmark}")):
                 status_file = experiment / "run_status.json"
                 status = json.loads(status_file.read_text()).get("status", "?") if status_file.exists() else "not run"
                 report = experiment / "report.md"
                 link = f"[report]({report.relative_to(output_dir)})" if report.exists() else ""
-                lines.append(f"| {benchmark} | {experiment.name} | {status} | {link} |")
+                cost = f"${experiment_cost(experiment):.4f}"
+                lines.append(f"| {benchmark} | {experiment.name} | {status} | {cost} | {link} |")
         lines.append("")
     rollups = sorted((results / "_rollup").glob("*/report.md"))
     if rollups:

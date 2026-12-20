@@ -3,6 +3,7 @@ HEAMS checkout at the installed commit (fetched once into ~/.cache)."""
 
 from __future__ import annotations
 
+import json
 import shutil
 from pathlib import Path
 
@@ -99,3 +100,16 @@ def test_heams_accepts_every_experiment_before_running(scale, tmp_path, monkeypa
     monkeypatch.setattr(settings, "datasets_dir", package / "datasets")
     run_config = resolve_run_config(run_file, output_dir=tmp_path / "results")
     assert len(build_experiment_execution_configs(run_config)) == len(run_config.experiments)
+
+
+def test_summary_totals_the_cost_heams_priced(tmp_path):
+    results = tmp_path / "results"
+    for name, costs in {"milamem_locomo": [0.25, 0.5], "skink_memory_locomo": [1.0]}.items():
+        experiment = results / name
+        experiment.mkdir(parents=True)
+        (experiment / "runs.jsonl").write_text(
+            "\n".join(json.dumps({"system_metrics": {"total_cost": cost}}) for cost in costs) + "\n"
+        )
+    summary = heams_report.write_summary(tmp_path, results, "c09771f", "smoke").read_text()
+    assert "$1.75" in summary
+    assert "| locomo | milamem_locomo | not run | $0.7500 |" in summary
