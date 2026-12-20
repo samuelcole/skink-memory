@@ -533,6 +533,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "heams-memory-privacy-wrapper"
+version = "1.0.0"
+source = { git = "https://github.com/milatechtransfer/heams?subdirectory=memory_plugins%2Fheams_memory_privacy_wrapper&rev=c09771f7978646e90580d974e90d92574eeba66e#c09771f7978646e90580d974e90d92574eeba66e" }
+dependencies = [
+    { name = "any-llm-sdk" },
+    { name = "heams" },
+    { name = "pydantic" },
+]
+
+[[package]]
 name = "hf-xet"
 version = "1.8.0"
 source = { registry = "https://pypi.org/simple" }
@@ -2171,6 +2181,7 @@ dependencies = [
 dev = [
     { name = "heams" },
     { name = "heams-memory-milamem" },
+    { name = "heams-memory-privacy-wrapper" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
 ]
@@ -2193,6 +2204,7 @@ requires-dist = [
 dev = [
     { name = "heams", git = "https://github.com/milatechtransfer/heams?subdirectory=python_package&rev=c09771f7978646e90580d974e90d92574eeba66e" },
     { name = "heams-memory-milamem", git = "https://github.com/milatechtransfer/heams?subdirectory=memory_plugins%2Fheams_memory_milamem&rev=c09771f7978646e90580d974e90d92574eeba66e" },
+    { name = "heams-memory-privacy-wrapper", git = "https://github.com/milatechtransfer/heams?subdirectory=memory_plugins%2Fheams_memory_privacy_wrapper&rev=c09771f7978646e90580d974e90d92574eeba66e" },
     { name = "pytest", specifier = ">=8.3.0" },
     { name = "pytest-asyncio", specifier = ">=0.24.0" },
 ]

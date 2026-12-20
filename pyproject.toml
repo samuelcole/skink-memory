@@ -19,6 +19,15 @@ dependencies = [
 [project.scripts]
 skink-memory = "skink_memory.cli:main"
 
+# Dev-only: makes skink-memory discoverable as a HEAMS memory system, for
+# scoring it beside stock MilaMem (SKK-9). `heams_adapter` imports the real
+# `heams` package, a `dev` dependency group member below, never a
+# packaged-runtime dependency. Only HEAMS loads `heams.memory_systems` entry
+# points, so this one is inert wherever HEAMS isn't installed; where it is,
+# HEAMS imports the adapter whenever it lists memory systems.
+[project.entry-points."heams.memory_systems"]
+skink_memory = "skink_memory.benchmarks.heams_adapter:skink_memory_plugin"
+
 [build-system]
 requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
@@ -34,6 +43,7 @@ where = ["src"]
 [tool.uv.sources]
 heams = { git = "https://github.com/milatechtransfer/heams", rev = "c09771f7978646e90580d974e90d92574eeba66e", subdirectory = "python_package" }
 heams-memory-milamem = { git = "https://github.com/milatechtransfer/heams", rev = "c09771f7978646e90580d974e90d92574eeba66e", subdirectory = "memory_plugins/heams_memory_milamem" }
+heams-memory-privacy-wrapper = { git = "https://github.com/milatechtransfer/heams", rev = "c09771f7978646e90580d974e90d92574eeba66e", subdirectory = "memory_plugins/heams_memory_privacy_wrapper" }
 # The embedding model runs on the CPU. PyPI's Linux torch adds about 3 GB of
 # CUDA libraries that would never load.
 torch = { index = "pytorch-cpu", marker = "sys_platform == 'linux'" }
@@ -49,6 +59,7 @@ dev = [
     "pytest-asyncio>=0.24.0",
     "heams",
     "heams-memory-milamem",
+    "heams-memory-privacy-wrapper",
 ]
 
 [tool.pytest.ini_options]
