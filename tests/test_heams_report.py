@@ -1,0 +1,75 @@
+"""SKK-9: the generated HEAMS configs compare memory, not settings. Needs a
+HEAMS checkout at the installed commit (fetched once into ~/.cache)."""
+
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+
+import pytest
+import yaml
+
+pytest.importorskip("heams")
+pytest.importorskip("heams_memory_privacy_wrapper")
+from heams.memory_systems.plugins import discover_memory_plugins
+from heams_memory_milamem.milamem import MilaMemConfig as StockMilaMemConfig
+
+from skink_memory.benchmarks import heams_report
+
+
+@pytest.fixture(scope="module")
+def memory_systems(tmp_path_factory) -> Path:
+    package = heams_report.checkout(*heams_report.heams_source())
+    configs = tmp_path_factory.mktemp("configs")
+    shutil.copytree(package / "configs" / "memory_systems", configs / "memory_systems")
+    return configs / "memory_systems"
+
+
+@pytest.fixture(scope="module")
+def arms(memory_systems: Path) -> dict[str, dict]:
+    paths = heams_report.memory_arms(memory_systems)
+    return {arm: yaml.safe_load((memory_systems / path).read_text()) for arm, path in paths.items()}
+
+
+def test_every_arm_validates_through_heams(arms):
+    catalog = discover_memory_plugins()
+    for arm, config in arms.items():
+        backend = catalog.validate_config(config["backend_config"])
+        if arm.startswith("skink_memory"):
+            backend.to_engine_config()
+        if "privacy_config" in config:
+            catalog.wrapper("privacy_config").config_model.model_validate(config["privacy_config"])
+
+
+def test_governance_is_the_only_difference_between_arms(arms):
+    for system in ("milamem", "skink_memory"):
+        plain = arms[system]["backend_config"]
+        governed = arms[f"{system}_governed"]["backend_config"]
+        assert {**governed, "name": plain["name"]} == plain
+        assert "privacy_config" not in arms[system]
+        assert "privacy_config" in arms[f"{system}_governed"]
+
+
+def test_skink_memory_engine_gets_every_milamem_setting(arms):
+    stock = StockMilaMemConfig.model_validate(arms["milamem"]["backend_config"]).model_dump()
+    catalog = discover_memory_plugins()
+    ours = catalog.validate_config(arms["skink_memory"]["backend_config"]).to_engine_config().model_dump()
+    for field in arms["milamem"]["backend_config"]:
+        if field in ("type", "name"):
+            continue
+        assert ours[field] == stock[field], field
+
+
+def test_retention_policy_rules_cover_the_benchmark(arms):
+    retention = arms["skink_memory_governed"]["privacy_config"]["retention"]
+    assert retention["enabled"] and retention["policy_rules"]
+
+
+def test_both_scales_pair_every_benchmark_with_all_four_arms(arms):
+    paths = {arm: f"{arm}.yaml" for arm in arms}
+    for scale in ("smoke", "full"):
+        experiments = heams_report.run_config(paths, scale)["experiments"]
+        benchmarks = {e["benchmark_config_file"] for e in experiments}
+        for benchmark in benchmarks:
+            used = {e["memory_system_config_file"] for e in experiments if e["benchmark_config_file"] == benchmark}
+            assert used == set(paths.values()), benchmark

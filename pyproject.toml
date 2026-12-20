@@ -42,6 +42,7 @@ where = ["src"]
 [tool.uv.sources]
 heams = { git = "https://github.com/milatechtransfer/heams", rev = "c09771f7978646e90580d974e90d92574eeba66e", subdirectory = "python_package" }
 heams-memory-milamem = { git = "https://github.com/milatechtransfer/heams", rev = "c09771f7978646e90580d974e90d92574eeba66e", subdirectory = "memory_plugins/heams_memory_milamem" }
+heams-memory-privacy-wrapper = { git = "https://github.com/milatechtransfer/heams", rev = "c09771f7978646e90580d974e90d92574eeba66e", subdirectory = "memory_plugins/heams_memory_privacy_wrapper" }
 # The embedding model runs on the CPU. PyPI's Linux torch adds about 3 GB of
 # CUDA libraries that would never load.
 torch = { index = "pytorch-cpu", marker = "sys_platform == 'linux'" }
@@ -57,6 +58,7 @@ dev = [
     "pytest-asyncio>=0.24.0",
     "heams",
     "heams-memory-milamem",
+    "heams-memory-privacy-wrapper",
 ]
 
 [tool.pytest.ini_options]
