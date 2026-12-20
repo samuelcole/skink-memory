@@ -27,8 +27,12 @@ def memory_systems(tmp_path_factory) -> Path:
 
 @pytest.fixture(scope="module")
 def arms(memory_systems: Path) -> dict[str, dict]:
-    paths = heams_report.memory_arms(memory_systems)
-    return {arm: yaml.safe_load((memory_systems / path).read_text()) for arm, path in paths.items()}
+    paths, retention_paths = heams_report.memory_arms(memory_systems)
+    configs = {arm: yaml.safe_load((memory_systems / path).read_text()) for arm, path in paths.items()}
+    configs.update(
+        {f"{arm}_retention": yaml.safe_load((memory_systems / path).read_text()) for arm, path in retention_paths.items()}
+    )
+    return configs
 
 
 def test_every_arm_validates_through_heams(arms):
@@ -60,16 +64,38 @@ def test_skink_memory_engine_gets_every_milamem_setting(arms):
         assert ours[field] == stock[field], field
 
 
-def test_retention_policy_rules_cover_the_benchmark(arms):
-    retention = arms["skink_memory_governed"]["privacy_config"]["retention"]
-    assert retention["enabled"] and retention["policy_rules"]
+def test_retention_twins_only_turn_the_recall_policy_off(arms):
+    for system in ("milamem_governed", "skink_memory_governed"):
+        governed, twin = arms[system], arms[f"{system}_retention"]
+        assert twin["privacy_config"]["recall"]["enabled"] is False
+        assert twin["privacy_config"]["retention"]["policy_rules"]
+        assert {**twin["privacy_config"], "recall": governed["privacy_config"]["recall"]} == governed["privacy_config"]
+        assert twin["backend_config"] == governed["backend_config"]
 
 
-def test_both_scales_pair_every_benchmark_with_all_four_arms(arms):
-    paths = {arm: f"{arm}.yaml" for arm in arms}
+def test_both_scales_pair_every_benchmark_with_all_four_arms():
+    paths = {arm: f"{arm}.yaml" for arm in ("milamem", "milamem_governed", "skink_memory", "skink_memory_governed")}
     for scale in ("smoke", "full"):
         experiments = heams_report.run_config(paths, scale)["experiments"]
         benchmarks = {e["benchmark_config_file"] for e in experiments}
         for benchmark in benchmarks:
             used = {e["memory_system_config_file"] for e in experiments if e["benchmark_config_file"] == benchmark}
             assert used == set(paths.values()), benchmark
+
+
+@pytest.mark.parametrize("scale", ["smoke", "full"])
+def test_heams_accepts_every_experiment_before_running(scale, tmp_path, monkeypatch):
+    """HEAMS's own setup-time validation, offline: a run it would refuse
+    before the first model call fails here instead."""
+    from heams.orchestration.run_config import resolve_run_config
+    from heams.orchestration.run_orchestration import build_experiment_execution_configs
+    from heams.utils.settings import settings
+
+    package = heams_report.checkout(*heams_report.heams_source())
+    configs = tmp_path / "configs"
+    run_file = heams_report.prepare_configs(package, configs, scale)
+    monkeypatch.setattr(settings, "config_dir", configs)
+    monkeypatch.setattr(settings, "project_dir", package)
+    monkeypatch.setattr(settings, "datasets_dir", package / "datasets")
+    run_config = resolve_run_config(run_file, output_dir=tmp_path / "results")
+    assert len(build_experiment_execution_configs(run_config)) == len(run_config.experiments)

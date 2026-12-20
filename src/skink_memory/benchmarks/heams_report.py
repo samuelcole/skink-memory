@@ -84,14 +84,18 @@ def privacy_config(memory_systems: Path) -> dict:
     return config
 
 
-def memory_arms(memory_systems: Path) -> dict[str, str]:
-    """Writes the generated memory-system configs; returns arm -> config path
-    relative to `memory_systems/`."""
+def memory_arms(memory_systems: Path) -> tuple[dict[str, str], dict[str, str]]:
+    """Writes the generated memory-system configs. Returns arm -> config path
+    (relative to `memory_systems/`), and the governed arms' retention-only
+    twins: HEAMS's retention-policy benchmark refuses an active recall policy,
+    since a fact that isn't recalled would then be ambiguous between "blocked
+    at ingest" and "filtered at recall"."""
     milamem = yaml.safe_load((memory_systems / MILAMEM_CONFIG).read_text())
     governance = privacy_config(memory_systems)
     out = memory_systems / GENERATED
     out.mkdir(exist_ok=True)
     arms = {"milamem": MILAMEM_CONFIG}
+    retention_arms = {}
     for arm, backend_type, governed in (
         ("milamem_governed", "milamem", True),
         ("skink_memory", "skink_memory", False),
@@ -103,18 +107,26 @@ def memory_arms(memory_systems: Path) -> dict[str, str]:
         }
         if governed:
             config["privacy_config"] = governance
+            retention = {
+                **config,
+                "privacy_config": {**governance, "recall": {**governance["recall"], "enabled": False}},
+            }
+            (out / f"{arm}_retention.yaml").write_text(yaml.safe_dump(retention, sort_keys=False))
+            retention_arms[arm] = f"{GENERATED}/{arm}_retention.yaml"
         (out / f"{arm}.yaml").write_text(yaml.safe_dump(config, sort_keys=False))
         arms[arm] = f"{GENERATED}/{arm}.yaml"
-    return arms
+    return arms, retention_arms
 
 
-def run_config(arms: dict[str, str], scale: str) -> dict:
+def run_config(arms: dict[str, str], scale: str, retention_arms: dict[str, str] | None = None) -> dict:
     experiments = []
     for benchmark, agent, smoke, full in BENCHMARKS:
         benchmark_config = smoke if scale == "smoke" else full
         if benchmark_config is None:
             continue
         for arm, memory_config in arms.items():
+            if benchmark == "retention_policy":
+                memory_config = (retention_arms or {}).get(arm, memory_config)
             experiments.append(
                 {
                     "name": f"{arm}_{benchmark}",
@@ -124,6 +136,16 @@ def run_config(arms: dict[str, str], scale: str) -> dict:
                 }
             )
     return {"run_name": f"skink_memory_vs_milamem_{scale}", "experiments": experiments}
+
+
+def prepare_configs(package: Path, configs: Path, scale: str) -> Path:
+    """HEAMS's config tree plus the generated arms and run file; returns the run file."""
+    shutil.copytree(package / "configs", configs, dirs_exist_ok=True)
+    arms, retention_arms = memory_arms(configs / "memory_systems")
+    run_file = configs / "runs" / GENERATED / f"{scale}.yaml"
+    run_file.parent.mkdir(exist_ok=True)
+    run_file.write_text(yaml.safe_dump(run_config(arms, scale, retention_arms), sort_keys=False))
+    return run_file
 
 
 def write_summary(output_dir: Path, results: Path, commit: str, scale: str) -> Path:
@@ -171,11 +193,7 @@ def main(argv: list[str] | None = None) -> int:
     output_dir = args.output_dir.expanduser().resolve()
     configs = output_dir / "configs"
     results = output_dir / "results"
-    shutil.copytree(package / "configs", configs, dirs_exist_ok=True)
-    arms = memory_arms(configs / "memory_systems")
-    run_file = configs / "runs" / GENERATED / f"{args.scale}.yaml"
-    run_file.parent.mkdir(exist_ok=True)
-    run_file.write_text(yaml.safe_dump(run_config(arms, args.scale), sort_keys=False))
+    run_file = prepare_configs(package, configs, args.scale)
 
     env = {
         **os.environ,
@@ -188,6 +206,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.overwrite:
         run.append("--overwrite")
     run_exit = subprocess.run(run, env=env).returncode
+    if not any(results.glob("*/runs.jsonl")):
+        print(f"heams run exited {run_exit} with no results to report.", file=sys.stderr)
+        return run_exit or 1
+    # Failed experiments still leave partial results worth reading.
     subprocess.run([*heams, "generate-report", "--results-dir", str(results)], env=env, check=True)
     subprocess.run(
         [

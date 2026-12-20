@@ -26,6 +26,20 @@ uv build --wheel
 
 The development group includes reference implementations for comparison tests. The runtime wheel includes Skink's own engine. Consumers should pin the full Git revision, use the committed lockfile and verify the offline runtime before updating.
 
+## Score it with HEAMS
+
+One command runs [HEAMS](https://github.com/milatechtransfer/heams)'s benchmarks against this engine and stock MilaMem, side by side:
+
+```sh
+uv sync --frozen --python 3.12
+OPENAI_API_KEY=... uv run --no-sync python -m skink_memory.benchmarks.heams_report \
+    --scale smoke --output-dir ./heams-smoke
+```
+
+It checks HEAMS out at the commit the development group pins (into `~/.cache/skink-memory/heams/`), and gives both systems HEAMS's own MilaMem campaign config, so they use the same models (OpenAI's, for now) and settings. Each runs with and without HEAMS's rule-based privacy wrapper. `report.md` in the output directory groups the results by HEAMS's dimensions and links each benchmark's side-by-side rollup.
+
+`--scale smoke` runs one sample per benchmark. `--scale full` runs HEAMS's full campaign and costs much more. Running again into the same directory resumes; add `--overwrite` to start over after changing the engine or its policies. Nothing here ships in the runtime wheel's dependencies: HEAMS and its plugins are development-only.
+
 ## Origin and license
 
 Extracted with `git subtree split --prefix=distro/memory` from [Goose at fbb54b6](https://github.com/samuelcole/goose/tree/fbb54b6a2a03b59a02a6e001ad5672c4414002ae/distro/memory). The split preserves authorship and file history with new commit IDs. The original directory and the imported root share tree `727b4c89fd1dd8654d1883da4f16530786195395`.
