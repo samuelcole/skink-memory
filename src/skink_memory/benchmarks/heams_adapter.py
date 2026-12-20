@@ -14,6 +14,7 @@ this module is the thin bridge: a config that really subclasses `heams`'s
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any, Literal
 
@@ -25,10 +26,15 @@ from heams.memory_systems.api import (
     MemoryRuntimeContext,
     ModelUsage,
 )
-from pydantic import ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from skink_memory.engine.heams_api.api import MemoryEventTarget, MemoryOperationResult
 from skink_memory.engine.milamem import MilaMemConfig, MilaMemMemorySystem
+from skink_memory.engine.model_calls import set_client_completer
+from skink_memory.provenance import PROVENANCE_META_KEY
+
+# Where the shipped arm's local embedding model is cached, once for every run.
+MODEL_CACHE = Path.home() / ".cache" / "skink-memory" / "models"
 
 
 class SkinkMemoryConsolidationConfig(BaseConsolidationConfig):
@@ -37,6 +43,17 @@ class SkinkMemoryConsolidationConfig(BaseConsolidationConfig):
     settings (`llm_model`, prompts, ...) for the engine."""
 
     model_config = ConfigDict(extra="allow")
+
+
+class ShippedSettings(BaseModel):
+    """SKK-424: run skink-memory as Skink ships it. The engine takes the
+    server's own settings (`backends.engine_config`, `--llm client` and the
+    default local embedding model), with `client_model` answering for the
+    app's model, and stores only what the user typed, as Skink's app does."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    client_model: str = Field(description="The model that answers for the app's model.")
 
 
 class SkinkMemoryConfig(BaseMemoryConfig):
@@ -64,13 +81,22 @@ class SkinkMemoryConfig(BaseMemoryConfig):
     consolidation: SkinkMemoryConsolidationConfig = Field(
         default_factory=SkinkMemoryConsolidationConfig
     )
+    skink_shipped: ShippedSettings | None = None
 
     def with_runtime_storage(self, storage_dir: Path) -> "SkinkMemoryConfig":
         return self
 
     def to_engine_config(self) -> MilaMemConfig:
-        """The same fields, validated as skink-memory's own engine config."""
-        data = self.model_dump(exclude={"type"})
+        """The same fields, validated as skink-memory's own engine config; or,
+        for the shipped arm, the server's settings."""
+        if self.skink_shipped is not None:
+            from skink_memory.backends import DEFAULT_EMBEDDING, engine_config
+
+            own = set(self.model_fields_set) - {"type", "name", "skink_shipped"}
+            if own:
+                raise ValueError(f"skink_shipped runs the server's settings; drop {sorted(own)}")
+            return engine_config(llm="client", embedding=DEFAULT_EMBEDDING)
+        data = self.model_dump(exclude={"type", "skink_shipped"})
         data["type"] = "milamem"
         return MilaMemConfig.model_validate(data)
 
@@ -102,6 +128,11 @@ class SkinkMemorySystem(BaseMemorySystem):
             event_sink=event_sink,
             run_context=run_context,
         )
+        self._shipped = config.skink_shipped
+        if self._shipped is not None:
+            os.environ.setdefault("HF_HOME", str(MODEL_CACHE))
+            os.environ.setdefault("SENTENCE_TRANSFORMERS_HOME", str(MODEL_CACHE))
+            set_client_completer(_answering_with(self._shipped.client_model))
         self._inner = MilaMemMemorySystem(
             config=config.to_engine_config(),
             storage_dir=storage_dir,
@@ -112,6 +143,16 @@ class SkinkMemorySystem(BaseMemorySystem):
     def _retain_impl(
         self, content: str, metadata: dict[str, Any]
     ) -> MemoryOperationResult:
+        if self._shipped is not None:
+            role = metadata.get("role")
+            if role is not None and role != "user":
+                return MemoryOperationResult(
+                    value="Not stored: Skink keeps only what the user typed.",
+                    status="skipped",
+                    result={"reason": f"role {role}"},
+                )
+            if role == "user":
+                metadata = {**metadata, PROVENANCE_META_KEY: _typed_by_user(metadata)}
         return self._inner._retain_impl(content, metadata)
 
     def _recall_impl(self, query: str, top_k: int) -> MemoryOperationResult:
@@ -139,6 +180,32 @@ class SkinkMemorySystem(BaseMemorySystem):
 
     def close(self) -> None:
         self._inner.close()
+
+
+def _typed_by_user(metadata: dict[str, Any]) -> dict[str, Any]:
+    """The provenance Skink's app sets on a message the user typed."""
+    return {
+        "source": "user_turn",
+        "chat_id": str(metadata.get("scenario_id") or metadata.get("session_id") or "heams"),
+        "at": str(metadata.get("timestamp") or ""),
+        "site": None,
+        "fragment": None,
+    }
+
+
+def _answering_with(model: str):
+    """Answers for the app's model. The engine still goes through its client
+    path, as with the app (schema in the prompt, no structured output); the
+    call itself is counted under `model`, so HEAMS prices it."""
+    from skink_memory.engine import model_calls
+
+    def complete(system: str, messages: list[dict[str, str]]) -> str:
+        response = model_calls.completion(
+            model=model, messages=[{"role": "system", "content": system}, *messages]
+        )
+        return response.choices[0].message.content
+
+    return complete
 
 
 def _create(
