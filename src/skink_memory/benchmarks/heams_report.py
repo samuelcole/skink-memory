@@ -305,24 +305,26 @@ def combine(combined: Path, *results_dirs: Path) -> None:
             (combined / experiment.name).symlink_to(experiment)
 
 
-def experiment_cost(experiment: Path) -> float:
-    """Agent and memory model spend HEAMS priced for this experiment, in USD."""
+def read_runs(experiment: Path) -> list[dict]:
+    """The experiment's recorded runs. Records end only at "\\n": HEAMS
+    writes text such as U+2028 unescaped, and `splitlines` would cut a
+    record there."""
     runs = experiment / "runs.jsonl"
     if not runs.exists():
-        return 0.0
-    return sum(
-        json.loads(line).get("system_metrics", {}).get("total_cost") or 0.0
-        for line in runs.read_text().splitlines()
-        if line.strip()
-    )
+        return []
+    return [json.loads(line) for line in runs.read_text(encoding="utf-8").split("\n") if line.strip()]
+
+
+def experiment_cost(experiment: Path) -> float:
+    """Agent and memory model spend HEAMS priced for this experiment, in USD."""
+    return sum(run.get("system_metrics", {}).get("total_cost") or 0.0 for run in read_runs(experiment))
 
 
 def experiment_status(experiment: Path) -> str:
     """From the recorded runs first: HEAMS records a scenario that raised as a
     run, and its `run_status.json` still says success. An experiment that
     failed before running anything has only its run status to say why."""
-    runs = experiment / "runs.jsonl"
-    lines = [json.loads(line) for line in runs.read_text().splitlines() if line.strip()] if runs.exists() else []
+    lines = read_runs(experiment)
     if not lines:
         status_file = experiment / "run_status.json"
         status = json.loads(status_file.read_text()) if status_file.exists() else {}
