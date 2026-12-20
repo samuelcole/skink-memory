@@ -131,10 +131,11 @@ def run_config(
     run_name: str,
     retention_arms: dict[str, str] | None = None,
     only: str | None = None,
+    benchmark_configs: dict[str, str] | None = None,
 ) -> dict:
     experiments = []
     for benchmark, agent, smoke, full in BENCHMARKS:
-        benchmark_config = smoke if scale == "smoke" else full
+        benchmark_config = (benchmark_configs or {}).get(benchmark) or (smoke if scale == "smoke" else full)
         if benchmark_config is None or only not in (None, benchmark):
             continue
         for arm, memory_config in arms.items():
@@ -151,30 +152,65 @@ def run_config(
     return {"run_name": run_name, "experiments": experiments}
 
 
-def benchmarks_for(scale: str) -> list[str]:
-    return [name for name, _, smoke, full in BENCHMARKS if (smoke if scale == "smoke" else full)]
+def benchmarks_for(scale: str, limit: int | None = None) -> list[str]:
+    return [
+        name for name, _, smoke, full in BENCHMARKS if (smoke if scale == "smoke" else full) or limit
+    ]
 
 
-def prepare_configs(package: Path, configs: Path, scale: str) -> dict[str, tuple[Path, Path]]:
+def run_label(scale: str, limit: int | None = None) -> str:
+    return f"{scale}-limit{limit}" if limit else scale
+
+
+def limited_benchmarks(benchmarks: Path, limit: int) -> dict[str, str]:
+    """Full benchmark configs capped at `limit` samples each, through HEAMS's
+    own `limit` (Evo-Memory has no full config, so its smoke one is used).
+    Retention policy is deterministic and costs nothing, so it runs in full."""
+    out = benchmarks / GENERATED / f"limit{limit}"
+    out.mkdir(parents=True, exist_ok=True)
+    configs = {}
+    for benchmark, _, smoke, full in BENCHMARKS:
+        if benchmark == "retention_policy":
+            continue
+        config = yaml.safe_load((benchmarks / (full or smoke)).read_text())
+        config["limit"] = limit
+        if "limit_stimuli" in config:
+            config["limit_stimuli"] = limit
+        (out / f"{benchmark}.yaml").write_text(yaml.safe_dump(config, sort_keys=False))
+        configs[benchmark] = f"{GENERATED}/limit{limit}/{benchmark}.yaml"
+    return configs
+
+
+def prepare_configs(
+    package: Path, configs: Path, scale: str, limit: int | None = None
+) -> dict[str, tuple[Path, Path]]:
     """HEAMS's config tree plus the generated arms; returns, per benchmark,
     its baseline and skink-memory run files."""
     shutil.copytree(package / "configs", configs, dirs_exist_ok=True)
     arms, retention_arms = memory_arms(configs / "memory_systems")
+    benchmark_configs = limited_benchmarks(configs / "benchmarks", limit) if limit else None
+    label = run_label(scale, limit).replace("-", "_")
     runs = configs / "runs" / GENERATED
     runs.mkdir(exist_ok=True)
     files = {}
-    for benchmark in benchmarks_for(scale):
-        baseline = runs / f"baseline_{scale}_{benchmark}.yaml"
+    for benchmark in benchmarks_for(scale, limit):
+        baseline = runs / f"baseline_{label}_{benchmark}.yaml"
         baseline.write_text(
             yaml.safe_dump(
-                run_config(BASELINE_ARMS, scale, f"milamem_baseline_{scale}_{benchmark}", only=benchmark),
+                run_config(
+                    BASELINE_ARMS, scale, f"milamem_baseline_{label}_{benchmark}",
+                    only=benchmark, benchmark_configs=benchmark_configs,
+                ),
                 sort_keys=False,
             )
         )
-        run_file = runs / f"{scale}_{benchmark}.yaml"
+        run_file = runs / f"{label}_{benchmark}.yaml"
         run_file.write_text(
             yaml.safe_dump(
-                run_config(arms, scale, f"skink_memory_{scale}_{benchmark}", retention_arms, only=benchmark),
+                run_config(
+                    arms, scale, f"skink_memory_{label}_{benchmark}", retention_arms,
+                    only=benchmark, benchmark_configs=benchmark_configs,
+                ),
                 sort_keys=False,
             )
         )
@@ -265,6 +301,9 @@ def main(argv: list[str] | None = None) -> int:
         help="stock MilaMem's run, reused across runs (default: ~/.skink-dev/heams/baselines/<commit>/<scale>)",
     )
     parser.add_argument("--overwrite", action="store_true", help="rerun skink-memory instead of resuming")
+    parser.add_argument(
+        "--limit", type=int, help="with --scale full, cap each benchmark at this many samples"
+    )
     parser.add_argument("--jobs", type=int, default=4, help="benchmarks to run at once (default 4)")
     args = parser.parse_args(argv)
 
@@ -277,8 +316,11 @@ def main(argv: list[str] | None = None) -> int:
     output_dir = args.output_dir.expanduser().resolve()
     configs = output_dir / "configs"
     results = output_dir / "results"
-    baseline_results = (args.baseline_dir or BASELINE_ROOT / commit / args.scale).expanduser().resolve()
-    run_files = prepare_configs(package, configs, args.scale)
+    if args.limit is not None and (args.scale != "full" or args.limit < 1):
+        parser.error("--limit takes a positive number, with --scale full")
+    label = run_label(args.scale, args.limit)
+    baseline_results = (args.baseline_dir or BASELINE_ROOT / commit / label).expanduser().resolve()
+    run_files = prepare_configs(package, configs, args.scale, args.limit)
     logs = output_dir / "logs"
     logs.mkdir(parents=True, exist_ok=True)
 
@@ -328,7 +370,7 @@ def main(argv: list[str] | None = None) -> int:
         env=env,
         check=True,
     )
-    print(write_summary(output_dir, combined, commit, args.scale))
+    print(write_summary(output_dir, combined, commit, label))
     return run_exit
 
 

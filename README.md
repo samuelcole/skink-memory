@@ -40,7 +40,7 @@ It checks HEAMS out at the commit the development group pins (into `~/.cache/ski
 
 Stock MilaMem doesn't change at a pinned commit, so its baseline runs once per commit and scale, into `~/.skink-dev/heams/baselines/` (or `--baseline-dir`), and later runs reuse it. Each benchmark is its own HEAMS run, and `--jobs` of them (default 4) run at once; their logs are in the output directory's `logs/`.
 
-`--scale smoke` runs one sample per benchmark. `--scale full` runs HEAMS's full campaign and costs much more. Running again into the same directory resumes; add `--overwrite` to rerun this engine after changing it or its policies. Nothing here ships in the runtime wheel's dependencies: HEAMS and its plugins are development-only.
+`--scale smoke` runs one sample per benchmark, for about $1. `--scale full` runs HEAMS's full campaign, which costs several hundred dollars in model calls; `--scale full --limit 20` caps each benchmark at 20 samples, for about $20 to $25. Running again into the same directory resumes; add `--overwrite` to rerun this engine after changing it or its policies. Nothing here ships in the runtime wheel's dependencies: HEAMS and its plugins are development-only.
 
 ## Origin and license
 

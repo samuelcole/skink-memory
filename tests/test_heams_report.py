@@ -84,8 +84,8 @@ def test_both_scales_pair_every_benchmark_with_every_arm():
             assert used == set(paths.values()), benchmark
 
 
-@pytest.mark.parametrize("scale", ["smoke", "full"])
-def test_heams_accepts_every_experiment_before_running(scale, tmp_path, monkeypatch):
+@pytest.mark.parametrize(("scale", "limit"), [("smoke", None), ("full", None), ("full", 20)])
+def test_heams_accepts_every_experiment_before_running(scale, limit, tmp_path, monkeypatch):
     """HEAMS's own setup-time validation, offline: a run it would refuse
     before the first model call fails here instead."""
     from heams.orchestration.run_config import resolve_run_config
@@ -94,8 +94,8 @@ def test_heams_accepts_every_experiment_before_running(scale, tmp_path, monkeypa
 
     package = heams_report.checkout(*heams_report.heams_source())
     configs = tmp_path / "configs"
-    run_files = heams_report.prepare_configs(package, configs, scale)
-    assert list(run_files) == heams_report.benchmarks_for(scale)
+    run_files = heams_report.prepare_configs(package, configs, scale, limit)
+    assert list(run_files) == heams_report.benchmarks_for(scale, limit)
     monkeypatch.setattr(settings, "config_dir", configs)
     monkeypatch.setattr(settings, "project_dir", package)
     monkeypatch.setattr(settings, "datasets_dir", package / "datasets")
@@ -105,8 +105,14 @@ def test_heams_accepts_every_experiment_before_running(scale, tmp_path, monkeypa
         assert {e["name"] for e in experiments} == {f"{arm}_{benchmark}" for arm in ("milamem", "skink_memory", "skink_memory_governed")}
     for path in (p for pair in run_files.values() for p in pair):
         run_config = resolve_run_config(path, output_dir=tmp_path / path.stem)
-        assert len(build_experiment_execution_configs(run_config)) == len(run_config.experiments)
+        executions = build_experiment_execution_configs(run_config)
+        assert len(executions) == len(run_config.experiments)
         names += [e.name for e in run_config.experiments]
+        if limit:
+            for execution in executions:
+                benchmark = execution.benchmark_config
+                expected = None if benchmark.type == "retention_policy" else limit
+                assert getattr(benchmark, "limit", None) == expected, execution.experiment_name
     assert len(names) == len(set(names))
     assert {n for n in names if n.startswith("milamem_")} and not any("milamem_governed" in n for n in names)
 
