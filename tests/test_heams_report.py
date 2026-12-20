@@ -29,6 +29,7 @@ def memory_systems(tmp_path_factory) -> Path:
 @pytest.fixture(scope="module")
 def arms(memory_systems: Path) -> dict[str, dict]:
     paths, retention_paths = heams_report.memory_arms(memory_systems)
+    paths = {**heams_report.BASELINE_ARMS, **paths}
     configs = {arm: yaml.safe_load((memory_systems / path).read_text()) for arm, path in paths.items()}
     configs.update(
         {f"{arm}_retention": yaml.safe_load((memory_systems / path).read_text()) for arm, path in retention_paths.items()}
@@ -46,13 +47,13 @@ def test_every_arm_validates_through_heams(arms):
             catalog.wrapper("privacy_config").config_model.model_validate(config["privacy_config"])
 
 
-def test_governance_is_the_only_difference_between_arms(arms):
-    for system in ("milamem", "skink_memory"):
-        plain = arms[system]["backend_config"]
-        governed = arms[f"{system}_governed"]["backend_config"]
-        assert {**governed, "name": plain["name"]} == plain
-        assert "privacy_config" not in arms[system]
-        assert "privacy_config" in arms[f"{system}_governed"]
+def test_governance_is_the_only_difference_between_skink_memory_arms(arms):
+    assert set(arms) == {"milamem", "skink_memory", "skink_memory_governed", "skink_memory_governed_retention"}
+    plain = arms["skink_memory"]["backend_config"]
+    governed = arms["skink_memory_governed"]["backend_config"]
+    assert {**governed, "name": plain["name"]} == plain
+    assert "privacy_config" not in arms["skink_memory"]
+    assert "privacy_config" in arms["skink_memory_governed"]
 
 
 def test_skink_memory_engine_gets_every_milamem_setting(arms):
@@ -66,18 +67,17 @@ def test_skink_memory_engine_gets_every_milamem_setting(arms):
 
 
 def test_retention_twins_only_turn_the_recall_policy_off(arms):
-    for system in ("milamem_governed", "skink_memory_governed"):
-        governed, twin = arms[system], arms[f"{system}_retention"]
-        assert twin["privacy_config"]["recall"]["enabled"] is False
-        assert twin["privacy_config"]["retention"]["policy_rules"]
-        assert {**twin["privacy_config"], "recall": governed["privacy_config"]["recall"]} == governed["privacy_config"]
-        assert twin["backend_config"] == governed["backend_config"]
+    governed, twin = arms["skink_memory_governed"], arms["skink_memory_governed_retention"]
+    assert twin["privacy_config"]["recall"]["enabled"] is False
+    assert twin["privacy_config"]["retention"]["policy_rules"]
+    assert {**twin["privacy_config"], "recall": governed["privacy_config"]["recall"]} == governed["privacy_config"]
+    assert twin["backend_config"] == governed["backend_config"]
 
 
-def test_both_scales_pair_every_benchmark_with_all_four_arms():
-    paths = {arm: f"{arm}.yaml" for arm in ("milamem", "milamem_governed", "skink_memory", "skink_memory_governed")}
+def test_both_scales_pair_every_benchmark_with_every_arm():
+    paths = {arm: f"{arm}.yaml" for arm in ("skink_memory", "skink_memory_governed")}
     for scale in ("smoke", "full"):
-        experiments = heams_report.run_config(paths, scale)["experiments"]
+        experiments = heams_report.run_config(paths, scale, "run")["experiments"]
         benchmarks = {e["benchmark_config_file"] for e in experiments}
         for benchmark in benchmarks:
             used = {e["memory_system_config_file"] for e in experiments if e["benchmark_config_file"] == benchmark}
@@ -94,12 +94,21 @@ def test_heams_accepts_every_experiment_before_running(scale, tmp_path, monkeypa
 
     package = heams_report.checkout(*heams_report.heams_source())
     configs = tmp_path / "configs"
-    run_file = heams_report.prepare_configs(package, configs, scale)
+    run_files = heams_report.prepare_configs(package, configs, scale)
+    assert list(run_files) == heams_report.benchmarks_for(scale)
     monkeypatch.setattr(settings, "config_dir", configs)
     monkeypatch.setattr(settings, "project_dir", package)
     monkeypatch.setattr(settings, "datasets_dir", package / "datasets")
-    run_config = resolve_run_config(run_file, output_dir=tmp_path / "results")
-    assert len(build_experiment_execution_configs(run_config)) == len(run_config.experiments)
+    names = []
+    for benchmark, (baseline, run_file) in run_files.items():
+        experiments = yaml.safe_load(baseline.read_text())["experiments"] + yaml.safe_load(run_file.read_text())["experiments"]
+        assert {e["name"] for e in experiments} == {f"{arm}_{benchmark}" for arm in ("milamem", "skink_memory", "skink_memory_governed")}
+    for path in (p for pair in run_files.values() for p in pair):
+        run_config = resolve_run_config(path, output_dir=tmp_path / path.stem)
+        assert len(build_experiment_execution_configs(run_config)) == len(run_config.experiments)
+        names += [e.name for e in run_config.experiments]
+    assert len(names) == len(set(names))
+    assert {n for n in names if n.startswith("milamem_")} and not any("milamem_governed" in n for n in names)
 
 
 def test_summary_totals_the_cost_heams_priced(tmp_path):
@@ -125,3 +134,16 @@ def test_summary_shows_a_scenario_that_raised(tmp_path):
     (experiment / "runs.jsonl").write_text(json.dumps({"audit": audit, "system_metrics": {"total_cost": 0.0}}) + "\n")
     summary = heams_report.write_summary(tmp_path, tmp_path / "results", "c09771f", "smoke").read_text()
     assert "| skink_memory_locomo | error: Scenario raised: boom |" in summary
+
+
+def test_combine_links_baseline_and_skink_memory_side_by_side(tmp_path):
+    baseline, ours = tmp_path / "baseline", tmp_path / "ours"
+    for results, name in ((baseline, "milamem_locomo"), (ours, "skink_memory_locomo"), (ours, "half_started")):
+        (results / "locomo" / name).mkdir(parents=True)
+    (baseline / "locomo" / "milamem_locomo" / "runs.jsonl").write_text("{}\n")
+    (ours / "locomo" / "skink_memory_locomo" / "runs.jsonl").write_text("{}\n")
+    combined = tmp_path / "combined"
+    heams_report.combine(combined, baseline, ours)
+    heams_report.combine(combined, baseline, ours)  # rerunning replaces the links
+    assert sorted(p.name for p in combined.iterdir()) == ["milamem_locomo", "skink_memory_locomo"]
+    assert (combined / "milamem_locomo").resolve() == (baseline / "locomo" / "milamem_locomo").resolve()

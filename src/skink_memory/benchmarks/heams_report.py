@@ -5,15 +5,24 @@
 
 Both systems get HEAMS's own MilaMem campaign config (`campaigns/milamem.yaml`)
 at the commit `heams` is installed from, so they use the same models and knobs;
-only `type` differs. Each runs with and without governance: the governed arms
-add HEAMS's privacy wrapper (deterministic retention and recall rules, so no
-extra model calls). Rerunning into the same `--output-dir` resumes; pass
-`--overwrite` to start over after a memory or policy change.
+only `type` differs. skink-memory runs with and without governance: the
+governed arm adds HEAMS's privacy wrapper (deterministic retention and recall
+rules, so no extra model calls).
+
+Stock MilaMem is pinned, so its baseline runs once per HEAMS commit and scale,
+into `--baseline-dir`, and later runs reuse it: HEAMS resumes a finished run
+without redoing anything. Rerunning into the same `--output-dir` resumes too;
+pass `--overwrite` to rerun skink-memory after a memory or policy change.
+
+HEAMS runs one experiment at a time, so each benchmark is its own HEAMS run
+(baseline first, then skink-memory), and `--jobs` benchmarks run at once.
+Benchmarks don't share datasets, so parallel runs never fetch the same one.
 """
 
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import shutil
@@ -25,8 +34,10 @@ from pathlib import Path
 import yaml
 
 CHECKOUT_ROOT = Path.home() / ".cache" / "skink-memory" / "heams"
+BASELINE_ROOT = Path.home() / ".skink-dev" / "heams" / "baselines"
 MILAMEM_CONFIG = "campaigns/milamem.yaml"
 GENERATED = "skink_memory"
+BASELINE_ARMS = {"milamem": MILAMEM_CONFIG}
 
 # (benchmark, agent config, smoke benchmark config, full benchmark config)
 BENCHMARKS = [
@@ -94,16 +105,12 @@ def memory_arms(memory_systems: Path) -> tuple[dict[str, str], dict[str, str]]:
     governance = privacy_config(memory_systems)
     out = memory_systems / GENERATED
     out.mkdir(exist_ok=True)
-    arms = {"milamem": MILAMEM_CONFIG}
+    arms = {}
     retention_arms = {}
-    for arm, backend_type, governed in (
-        ("milamem_governed", "milamem", True),
-        ("skink_memory", "skink_memory", False),
-        ("skink_memory_governed", "skink_memory", True),
-    ):
+    for arm, governed in (("skink_memory", False), ("skink_memory_governed", True)):
         config = {
             "id": arm,
-            "backend_config": {**milamem["backend_config"], "type": backend_type, "name": arm},
+            "backend_config": {**milamem["backend_config"], "type": "skink_memory", "name": arm},
         }
         if governed:
             config["privacy_config"] = governance
@@ -118,11 +125,17 @@ def memory_arms(memory_systems: Path) -> tuple[dict[str, str], dict[str, str]]:
     return arms, retention_arms
 
 
-def run_config(arms: dict[str, str], scale: str, retention_arms: dict[str, str] | None = None) -> dict:
+def run_config(
+    arms: dict[str, str],
+    scale: str,
+    run_name: str,
+    retention_arms: dict[str, str] | None = None,
+    only: str | None = None,
+) -> dict:
     experiments = []
     for benchmark, agent, smoke, full in BENCHMARKS:
         benchmark_config = smoke if scale == "smoke" else full
-        if benchmark_config is None:
+        if benchmark_config is None or only not in (None, benchmark):
             continue
         for arm, memory_config in arms.items():
             if benchmark == "retention_policy":
@@ -135,17 +148,53 @@ def run_config(arms: dict[str, str], scale: str, retention_arms: dict[str, str] 
                     "benchmark_config_file": benchmark_config,
                 }
             )
-    return {"run_name": f"skink_memory_vs_milamem_{scale}", "experiments": experiments}
+    return {"run_name": run_name, "experiments": experiments}
 
 
-def prepare_configs(package: Path, configs: Path, scale: str) -> Path:
-    """HEAMS's config tree plus the generated arms and run file; returns the run file."""
+def benchmarks_for(scale: str) -> list[str]:
+    return [name for name, _, smoke, full in BENCHMARKS if (smoke if scale == "smoke" else full)]
+
+
+def prepare_configs(package: Path, configs: Path, scale: str) -> dict[str, tuple[Path, Path]]:
+    """HEAMS's config tree plus the generated arms; returns, per benchmark,
+    its baseline and skink-memory run files."""
     shutil.copytree(package / "configs", configs, dirs_exist_ok=True)
     arms, retention_arms = memory_arms(configs / "memory_systems")
-    run_file = configs / "runs" / GENERATED / f"{scale}.yaml"
-    run_file.parent.mkdir(exist_ok=True)
-    run_file.write_text(yaml.safe_dump(run_config(arms, scale, retention_arms), sort_keys=False))
-    return run_file
+    runs = configs / "runs" / GENERATED
+    runs.mkdir(exist_ok=True)
+    files = {}
+    for benchmark in benchmarks_for(scale):
+        baseline = runs / f"baseline_{scale}_{benchmark}.yaml"
+        baseline.write_text(
+            yaml.safe_dump(
+                run_config(BASELINE_ARMS, scale, f"milamem_baseline_{scale}_{benchmark}", only=benchmark),
+                sort_keys=False,
+            )
+        )
+        run_file = runs / f"{scale}_{benchmark}.yaml"
+        run_file.write_text(
+            yaml.safe_dump(
+                run_config(arms, scale, f"skink_memory_{scale}_{benchmark}", retention_arms, only=benchmark),
+                sort_keys=False,
+            )
+        )
+        files[benchmark] = (baseline, run_file)
+    return files
+
+
+def experiments_in(results: Path) -> list[Path]:
+    """Experiment folders with recorded runs, under per-benchmark run folders."""
+    return sorted(runs.parent for runs in results.glob("*/*/runs.jsonl")) if results.is_dir() else []
+
+
+def combine(combined: Path, *results_dirs: Path) -> None:
+    """One folder of links to every experiment, so HEAMS's per-benchmark
+    rollups put the baseline and skink-memory side by side."""
+    shutil.rmtree(combined, ignore_errors=True)
+    combined.mkdir(parents=True)
+    for results in results_dirs:
+        for experiment in experiments_in(results):
+            (combined / experiment.name).symlink_to(experiment)
 
 
 def experiment_cost(experiment: Path) -> float:
@@ -180,10 +229,10 @@ def write_summary(output_dir: Path, results: Path, commit: str, scale: str) -> P
         f"# skink-memory beside stock MilaMem (HEAMS {commit[:7]}, {scale})",
         "",
         "Same models and knobs for both systems: HEAMS's own `campaigns/milamem.yaml`.",
-        "`_governed` arms add HEAMS's rule-based privacy wrapper. Efficiency (tokens,",
+        "`skink_memory_governed` adds HEAMS's rule-based privacy wrapper. Efficiency (tokens,",
         "cost, latency, storage) is reported inside every benchmark's report.",
         "",
-        f"Model spend HEAMS priced across the run (agent and memory): ${total:.2f}.",
+        f"Model spend HEAMS priced (agent and memory), MilaMem baseline included: ${total:.2f}.",
         "",
     ]
     for dimension, benchmarks in DIMENSIONS:
@@ -210,7 +259,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--scale", choices=("smoke", "full"), default="smoke")
     parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument("--overwrite", action="store_true", help="start over instead of resuming")
+    parser.add_argument(
+        "--baseline-dir",
+        type=Path,
+        help="stock MilaMem's run, reused across runs (default: ~/.skink-dev/heams/baselines/<commit>/<scale>)",
+    )
+    parser.add_argument("--overwrite", action="store_true", help="rerun skink-memory instead of resuming")
+    parser.add_argument("--jobs", type=int, default=4, help="benchmarks to run at once (default 4)")
     args = parser.parse_args(argv)
 
     if not os.environ.get("OPENAI_API_KEY"):
@@ -222,7 +277,10 @@ def main(argv: list[str] | None = None) -> int:
     output_dir = args.output_dir.expanduser().resolve()
     configs = output_dir / "configs"
     results = output_dir / "results"
-    run_file = prepare_configs(package, configs, args.scale)
+    baseline_results = (args.baseline_dir or BASELINE_ROOT / commit / args.scale).expanduser().resolve()
+    run_files = prepare_configs(package, configs, args.scale)
+    logs = output_dir / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
 
     env = {
         **os.environ,
@@ -231,15 +289,33 @@ def main(argv: list[str] | None = None) -> int:
         "DATASETS_DIR": str(package / "datasets"),
     }
     heams = [sys.executable, "-m", "heams.cli"]
-    run = [*heams, "run", "--config", str(run_file), "--output-dir", str(results)]
-    if args.overwrite:
-        run.append("--overwrite")
-    run_exit = subprocess.run(run, env=env).returncode
-    if not any(results.glob("*/runs.jsonl")):
-        print(f"heams run exited {run_exit} with no results to report.", file=sys.stderr)
+
+    def run_benchmark(benchmark: str) -> int:
+        baseline_run, run_file = run_files[benchmark]
+        with (logs / f"{benchmark}.log").open("a") as log:
+            baseline_exit = subprocess.run(
+                [*heams, "run", "--config", str(baseline_run), "--output-dir", str(baseline_results / benchmark)],
+                env=env, stdout=log, stderr=subprocess.STDOUT,
+            ).returncode
+            run = [*heams, "run", "--config", str(run_file), "--output-dir", str(results / benchmark)]
+            if args.overwrite:
+                run.append("--overwrite")
+            run_exit = subprocess.run(run, env=env, stdout=log, stderr=subprocess.STDOUT).returncode
+        print(f"{benchmark}: baseline exited {baseline_exit}, skink-memory exited {run_exit}", flush=True)
+        return run_exit or baseline_exit
+
+    with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
+        exits = list(pool.map(run_benchmark, run_files))
+    run_exit = next((code for code in exits if code), 0)
+    if not experiments_in(results):
+        print(f"heams runs exited {run_exit} with no skink-memory results to report; see {logs}.", file=sys.stderr)
         return run_exit or 1
     # Failed experiments still leave partial results worth reading.
-    subprocess.run([*heams, "generate-report", "--results-dir", str(results)], env=env, check=True)
+    for done in (baseline_results, results):
+        for run_dir in sorted({experiment.parent for experiment in experiments_in(done)}):
+            subprocess.run([*heams, "generate-report", "--results-dir", str(run_dir)], env=env, check=True)
+    combined = output_dir / "combined"
+    combine(combined, baseline_results, results)
     subprocess.run(
         [
             sys.executable,
@@ -247,12 +323,12 @@ def main(argv: list[str] | None = None) -> int:
             "import sys; from pathlib import Path; "
             "from heams.reporting.benchmark_rollup import write_benchmark_rollup_reports; "
             "write_benchmark_rollup_reports(Path(sys.argv[1]))",
-            str(results),
+            str(combined),
         ],
         env=env,
         check=True,
     )
-    print(write_summary(output_dir, results, commit, args.scale))
+    print(write_summary(output_dir, combined, commit, args.scale))
     return run_exit
 
 

@@ -36,9 +36,11 @@ OPENAI_API_KEY=... uv run --no-sync python -m skink_memory.benchmarks.heams_repo
     --scale smoke --output-dir ./heams-smoke
 ```
 
-It checks HEAMS out at the commit the development group pins (into `~/.cache/skink-memory/heams/`), and gives both systems HEAMS's own MilaMem campaign config, so they use the same models (OpenAI's, for now) and settings. Each runs with and without HEAMS's rule-based privacy wrapper. `report.md` in the output directory groups the results by HEAMS's dimensions and links each benchmark's side-by-side rollup.
+It checks HEAMS out at the commit the development group pins (into `~/.cache/skink-memory/heams/`), and gives both systems HEAMS's own MilaMem campaign config, so they use the same models (OpenAI's, for now) and settings. This engine runs with and without HEAMS's rule-based privacy wrapper. `report.md` in the output directory groups the results by HEAMS's dimensions, shows what each experiment cost, and links each benchmark's side-by-side rollup.
 
-`--scale smoke` runs one sample per benchmark. `--scale full` runs HEAMS's full campaign and costs much more. Running again into the same directory resumes; add `--overwrite` to start over after changing the engine or its policies. Nothing here ships in the runtime wheel's dependencies: HEAMS and its plugins are development-only.
+Stock MilaMem doesn't change at a pinned commit, so its baseline runs once per commit and scale, into `~/.skink-dev/heams/baselines/` (or `--baseline-dir`), and later runs reuse it. Each benchmark is its own HEAMS run, and `--jobs` of them (default 4) run at once; their logs are in the output directory's `logs/`.
+
+`--scale smoke` runs one sample per benchmark. `--scale full` runs HEAMS's full campaign and costs much more. Running again into the same directory resumes; add `--overwrite` to rerun this engine after changing it or its policies. Nothing here ships in the runtime wheel's dependencies: HEAMS and its plugins are development-only.
 
 ## Origin and license
 
