@@ -28,6 +28,7 @@ it for another is refused, unless `--overwrite` (output) or `--rerun-baseline`
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
@@ -238,28 +239,50 @@ def experiment_name(run_file: Path) -> str:
 
 
 IDENTITY = "heams_report.json"
-# What this tool writes into an output folder; a folder holding anything else
-# without the identity file is never cleared.
-OWN_FILES = {IDENTITY, "configs", "results", "logs", "combined", "report.md"}
 
 
-def claim_folder(folder: Path, identity: dict, *, clear: bool, flag: str) -> None:
-    """A results folder holds one HEAMS commit and run size. HEAMS resumes
+def output_entry(path: Path) -> bool:
+    """What this tool writes into an output folder."""
+    return path.name in {"configs", "results", "logs", "combined", "report.md", "summary.md"}
+
+
+def baseline_entry(path: Path) -> bool:
+    """A HEAMS run folder, the only thing a baseline folder holds."""
+    return path.is_dir() and not path.is_symlink() and any(path.glob("run_config.*.yaml"))
+
+
+def claim_folders(identity: dict, folders: list[tuple[Path, Callable[[Path], bool], bool, str]]) -> None:
+    """Each results folder holds one HEAMS commit and run size: HEAMS resumes
     whatever run a folder already holds and ignores the new run file, so a
-    folder from another size would be reported as this one."""
-    marker = folder / IDENTITY
-    held = json.loads(marker.read_text()) if marker.exists() else None
-    occupied = folder.is_dir() and any(path.name != IDENTITY for path in folder.iterdir())
-    if occupied and held != identity:
-        foreign = held is None and any(path.name not in OWN_FILES for path in folder.iterdir())
-        if not clear or foreign:
-            raise SystemExit(
-                f"{folder} holds {held or 'another run'}, not {identity}: "
-                f"use another folder, or {flag} to clear it."
-            )
+    folder from another size would be reported as this one. `folders` is
+    (folder, what this tool may have written there, clear, the flag that
+    clears it). Every folder is checked before any is cleared, and a folder
+    holding anything this tool didn't write is never cleared."""
+    paths = [folder.resolve() for folder, *_ in folders]
+    for a in paths:
+        for b in paths:
+            if a != b and (a in b.parents):
+                raise SystemExit(f"{b} is inside {a}: give each results folder its own place.")
+    if len(set(paths)) != len(paths):
+        raise SystemExit("The output and baseline folders must differ.")
+    to_clear = []
+    for folder, own, clear, flag in folders:
+        entries = [path for path in folder.iterdir() if path.name != IDENTITY] if folder.is_dir() else []
+        marker = folder / IDENTITY
+        held = json.loads(marker.read_text()) if marker.exists() else None
+        if not entries or held == identity:
+            continue
+        foreign = sorted(path.name for path in entries if not own(path))
+        if foreign:
+            raise SystemExit(f"{folder} holds files this tool didn't write ({', '.join(foreign)}): use another folder.")
+        if not clear:
+            raise SystemExit(f"{folder} holds {held or 'another run'}, not {identity}: use another folder, or {flag} to clear it.")
+        to_clear.append(folder)
+    for folder in to_clear:
         shutil.rmtree(folder)
-    folder.mkdir(parents=True, exist_ok=True)
-    marker.write_text(json.dumps(identity))
+    for folder, *_ in folders:
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / IDENTITY).write_text(json.dumps(identity))
 
 
 def experiments_in(results: Path) -> list[Path]:
@@ -380,8 +403,13 @@ def main(argv: list[str] | None = None) -> int:
     identity = {"heams_commit": commit, "run": label}
     output_dir = args.output_dir.expanduser().resolve()
     baseline_results = (args.baseline_dir or BASELINE_ROOT / commit / label).expanduser().resolve()
-    claim_folder(output_dir, identity, clear=args.overwrite, flag="--overwrite")
-    claim_folder(baseline_results, identity, clear=args.rerun_baseline, flag="--rerun-baseline")
+    claim_folders(
+        identity,
+        [
+            (output_dir, output_entry, args.overwrite, "--overwrite"),
+            (baseline_results, baseline_entry, args.rerun_baseline, "--rerun-baseline"),
+        ],
+    )
     configs = output_dir / "configs"
     results = output_dir / "results"
     run_files = prepare_configs(package, configs, args.scale, args.limit)

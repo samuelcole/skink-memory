@@ -179,22 +179,68 @@ def test_summary_says_why_an_experiment_failed_before_running(tmp_path):
 IDENTITY = {"heams_commit": "c09771f", "run": "full-limit20"}
 
 
-def test_a_folder_from_another_run_size_is_refused(tmp_path):
-    folder = tmp_path / "out"
-    heams_report.claim_folder(folder, {**IDENTITY, "run": "full"}, clear=False, flag="--overwrite")
-    (folder / "results").mkdir()
+def claim(identity, *folders):
+    heams_report.claim_folders(identity, list(folders))
+
+
+def output(folder, clear=False):
+    return (folder, heams_report.output_entry, clear, "--overwrite")
+
+
+def baseline(folder, clear=False):
+    return (folder, heams_report.baseline_entry, clear, "--rerun-baseline")
+
+
+def test_a_folder_from_another_run_size_is_refused_until_cleared(tmp_path):
+    out = tmp_path / "out"
+    claim({**IDENTITY, "run": "full"}, output(out))
+    (out / "results").mkdir()
     with pytest.raises(SystemExit, match="--overwrite"):
-        heams_report.claim_folder(folder, IDENTITY, clear=False, flag="--overwrite")
-    assert (folder / "results").is_dir()
-    heams_report.claim_folder(folder, IDENTITY, clear=True, flag="--overwrite")
-    assert not (folder / "results").exists()
-    heams_report.claim_folder(folder, IDENTITY, clear=False, flag="--overwrite")  # same run resumes
+        claim(IDENTITY, output(out))
+    assert (out / "results").is_dir()
+    claim(IDENTITY, output(out, clear=True))
+    assert not (out / "results").exists()
+    (out / "results").mkdir()
+    claim(IDENTITY, output(out))  # the same run resumes
+    assert (out / "results").is_dir()
 
 
-def test_a_folder_this_tool_did_not_write_is_never_cleared(tmp_path):
-    folder = tmp_path / "home"
-    folder.mkdir()
-    (folder / "notes.txt").write_text("keep me")
+def test_files_this_tool_did_not_write_are_never_cleared(tmp_path):
+    bare, marked = tmp_path / "bare", tmp_path / "marked"
+    bare.mkdir()
+    (bare / "notes.txt").write_text("keep me")
+    claim({**IDENTITY, "run": "full"}, output(marked))
+    (marked / "results").mkdir()
+    (marked / "notes.txt").write_text("keep me too")
+    for folder in (bare, marked):
+        with pytest.raises(SystemExit, match="didn't write"):
+            claim(IDENTITY, output(folder, clear=True))
+        assert (folder / "notes.txt").exists()
+
+
+def test_an_earlier_baseline_can_be_rerun(tmp_path):
+    old = tmp_path / "baseline" / "locomo"
+    old.mkdir(parents=True)
+    (old / "run_config.20261220-053249-d24d4171.yaml").write_text("")
+    with pytest.raises(SystemExit, match="--rerun-baseline"):
+        claim(IDENTITY, baseline(tmp_path / "baseline"))
+    claim(IDENTITY, baseline(tmp_path / "baseline", clear=True))
+    assert not old.exists()
+
+
+def test_nothing_is_cleared_when_any_folder_is_refused(tmp_path):
+    out, base = tmp_path / "out", tmp_path / "base"
+    claim({**IDENTITY, "run": "full"}, output(out), baseline(base))
+    (out / "results").mkdir()
+    (base / "stray.txt").write_text("")
     with pytest.raises(SystemExit):
-        heams_report.claim_folder(folder, IDENTITY, clear=True, flag="--overwrite")
-    assert (folder / "notes.txt").read_text() == "keep me"
+        claim(IDENTITY, output(out, clear=True), baseline(base, clear=True))
+    assert (out / "results").is_dir()
+
+
+@pytest.mark.parametrize("inner", ["same", "inside"])
+def test_output_and_baseline_folders_must_not_overlap(tmp_path, inner):
+    out = tmp_path / "out"
+    base = out if inner == "same" else out / "baseline"
+    with pytest.raises(SystemExit):
+        claim(IDENTITY, output(out), baseline(base))
