@@ -135,6 +135,19 @@ def test_summary_totals_the_cost_heams_priced(tmp_path):
     assert "| locomo | milamem_locomo | 2 runs | $0.7500 |" in summary
 
 
+def test_summary_reads_runs_whose_text_holds_unicode_line_separators(tmp_path):
+    """HEAMS writes runs.jsonl without escaping U+2028, which Evo-Memory's
+    questions contain. Only "\\n" ends a record."""
+    experiment = tmp_path / "results" / "skink_memory_evomemory_single_turn"
+    experiment.mkdir(parents=True)
+    record = {"answer": "one\u2028two\x85three", "system_metrics": {"total_cost": 0.5}}
+    (experiment / "runs.jsonl").write_text(
+        "\n".join(json.dumps(record, ensure_ascii=False) for _ in range(2)) + "\n", encoding="utf-8"
+    )
+    summary = heams_report.write_summary(tmp_path, tmp_path / "results", "c09771f", "smoke").read_text()
+    assert "| 2 runs | $1.0000 |" in summary
+
+
 def test_summary_shows_a_scenario_that_raised(tmp_path):
     """HEAMS records a scenario that raised as a run, and its run_status.json
     still says success; the summary must not."""
