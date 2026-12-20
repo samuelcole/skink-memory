@@ -18,16 +18,25 @@ from pathlib import Path
 from typing import Any, Literal
 
 from heams.memory_systems.api import (
+    BaseConsolidationConfig,
     BaseMemoryConfig,
     BaseMemorySystem,
     MemoryPlugin,
     MemoryRuntimeContext,
     ModelUsage,
 )
-from pydantic import ConfigDict
+from pydantic import ConfigDict, Field
 
 from skink_memory.engine.heams_api.api import MemoryEventTarget, MemoryOperationResult
 from skink_memory.engine.milamem import MilaMemConfig, MilaMemMemorySystem
+
+
+class SkinkMemoryConsolidationConfig(BaseConsolidationConfig):
+    """`heams`'s consolidation switch, which its scenario runner reads as
+    `config.consolidation.enabled`, keeping skink-memory's other consolidation
+    settings (`llm_model`, prompts, ...) for the engine."""
+
+    model_config = ConfigDict(extra="allow")
 
 
 class SkinkMemoryConfig(BaseMemoryConfig):
@@ -43,15 +52,18 @@ class SkinkMemoryConfig(BaseMemoryConfig):
     whenever that config changes.
 
     `consolidation` is the one exception: `heams`'s `BaseMemoryConfig`
-    already declares it, as a narrower type (`enabled: bool` only), so it
-    must be overridden here to accept skink-memory's richer shape
-    (`llm_model`, `cluster_system_prompt`, ...) instead of being rejected.
+    already declares it, as a narrower type (`enabled: bool` only), so it is
+    widened here to accept skink-memory's richer shape (`llm_model`,
+    `cluster_system_prompt`, ...) while keeping the `enabled` attribute HEAMS
+    reads.
     """
 
     model_config = ConfigDict(extra="allow", arbitrary_types_allowed=True)
 
     type: Literal["skink_memory"] = "skink_memory"
-    consolidation: dict[str, Any] = {}
+    consolidation: SkinkMemoryConsolidationConfig = Field(
+        default_factory=SkinkMemoryConsolidationConfig
+    )
 
     def with_runtime_storage(self, storage_dir: Path) -> "SkinkMemoryConfig":
         return self

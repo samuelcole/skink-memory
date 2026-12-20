@@ -66,3 +66,21 @@ def test_retain_then_recall_round_trips_through_the_inner_engine(tmp_path: Path)
         assert any("Austin" in result for result in results)
     finally:
         system.close()
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_heams_scenario_runner_reads_the_consolidation_switch(tmp_path: Path, enabled: bool):
+    """HEAMS's runner reads `config.consolidation.enabled` itself; skink-memory's
+    richer consolidation settings must still reach the engine."""
+    from heams.orchestration.scenario_runtime import consolidate_if_enabled
+
+    config = _config(consolidation={"enabled": enabled, "llm_model": "openai:gpt-5.6-luna"})
+    assert config.to_engine_config().consolidation.llm_model == "openai:gpt-5.6-luna"
+    system = skink_memory_plugin.create(config, MemoryRuntimeContext(storage_dir=tmp_path))
+    calls = []
+    system.consolidate = lambda *args, **kwargs: calls.append(args)
+    try:
+        consolidate_if_enabled(system)
+    finally:
+        system.close()
+    assert len(calls) == (1 if enabled else 0)

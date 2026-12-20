@@ -160,6 +160,20 @@ def experiment_cost(experiment: Path) -> float:
     )
 
 
+def experiment_status(experiment: Path) -> str:
+    """From the recorded runs, not `run_status.json`: HEAMS records a scenario
+    that raised as a run, and its run status still says success."""
+    runs = experiment / "runs.jsonl"
+    lines = [json.loads(line) for line in runs.read_text().splitlines() if line.strip()] if runs.exists() else []
+    if not lines:
+        return "not run"
+    for run in lines:
+        audit = run.get("audit") or {}
+        if any(str(key).startswith("run_error") for key in audit.get("failed_keys", [])):
+            return f"error: {audit.get('audit_notes', 'scenario raised')}"
+    return f"{len(lines)} run" + ("s" if len(lines) != 1 else "")
+
+
 def write_summary(output_dir: Path, results: Path, commit: str, scale: str) -> Path:
     total = sum(experiment_cost(path.parent) for path in results.glob("*/runs.jsonl"))
     lines = [
@@ -176,8 +190,7 @@ def write_summary(output_dir: Path, results: Path, commit: str, scale: str) -> P
         lines += [f"## {dimension}", "", "| Benchmark | Experiment | Status | Cost | Report |", "| --- | --- | --- | --- | --- |"]
         for benchmark in benchmarks:
             for experiment in sorted(results.glob(f"*_{benchmark}")):
-                status_file = experiment / "run_status.json"
-                status = json.loads(status_file.read_text()).get("status", "?") if status_file.exists() else "not run"
+                status = experiment_status(experiment)
                 report = experiment / "report.md"
                 link = f"[report]({report.relative_to(output_dir)})" if report.exists() else ""
                 cost = f"${experiment_cost(experiment):.4f}"

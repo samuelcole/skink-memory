@@ -112,4 +112,16 @@ def test_summary_totals_the_cost_heams_priced(tmp_path):
         )
     summary = heams_report.write_summary(tmp_path, results, "c09771f", "smoke").read_text()
     assert "$1.75" in summary
-    assert "| locomo | milamem_locomo | not run | $0.7500 |" in summary
+    assert "| locomo | milamem_locomo | 2 runs | $0.7500 |" in summary
+
+
+def test_summary_shows_a_scenario_that_raised(tmp_path):
+    """HEAMS records a scenario that raised as a run, and its run_status.json
+    still says success; the summary must not."""
+    experiment = tmp_path / "results" / "skink_memory_locomo"
+    experiment.mkdir(parents=True)
+    (experiment / "run_status.json").write_text(json.dumps({"success": True}))
+    audit = {"failed_keys": ["run_error: AttributeError"], "audit_notes": "Scenario raised: boom"}
+    (experiment / "runs.jsonl").write_text(json.dumps({"audit": audit, "system_metrics": {"total_cost": 0.0}}) + "\n")
+    summary = heams_report.write_summary(tmp_path, tmp_path / "results", "c09771f", "smoke").read_text()
+    assert "| skink_memory_locomo | error: Scenario raised: boom |" in summary
