@@ -57,10 +57,14 @@ def test_governance_is_the_only_difference_between_skink_memory_arms(arms):
 
 
 def test_skink_memory_engine_gets_every_milamem_setting(arms):
+    """Every setting, defaults included. skink-memory's keep-judge has no
+    MilaMem counterpart, and is off."""
     stock = StockMilaMemConfig.model_validate(arms["milamem"]["backend_config"]).model_dump()
     catalog = discover_memory_plugins()
     ours = catalog.validate_config(arms["skink_memory"]["backend_config"]).to_engine_config().model_dump()
-    for field in arms["milamem"]["backend_config"]:
+    assert ours.pop("keep_judge")["enabled"] is False
+    assert set(ours) == set(stock)
+    for field in stock:
         if field in ("type", "name"):
             continue
         assert ours[field] == stock[field], field
@@ -100,13 +104,14 @@ def test_heams_accepts_every_experiment_before_running(scale, limit, tmp_path, m
     monkeypatch.setattr(settings, "project_dir", package)
     monkeypatch.setattr(settings, "datasets_dir", package / "datasets")
     names = []
-    for benchmark, (baseline, run_file) in run_files.items():
-        experiments = yaml.safe_load(baseline.read_text())["experiments"] + yaml.safe_load(run_file.read_text())["experiments"]
-        assert {e["name"] for e in experiments} == {f"{arm}_{benchmark}" for arm in ("milamem", "skink_memory", "skink_memory_governed")}
-    for path in (p for pair in run_files.values() for p in pair):
+    for benchmark, (baseline, arm_runs) in run_files.items():
+        assert [heams_report.experiment_name(path) for path in (baseline, *arm_runs)] == [
+            f"{arm}_{benchmark}" for arm in ("milamem", "skink_memory", "skink_memory_governed")
+        ]
+    for path in (p for baseline, arm_runs in run_files.values() for p in (baseline, *arm_runs)):
         run_config = resolve_run_config(path, output_dir=tmp_path / path.stem)
         executions = build_experiment_execution_configs(run_config)
-        assert len(executions) == len(run_config.experiments)
+        assert len(executions) == len(run_config.experiments) == 1
         names += [e.name for e in run_config.experiments]
         if limit:
             for execution in executions:
@@ -144,12 +149,52 @@ def test_summary_shows_a_scenario_that_raised(tmp_path):
 
 def test_combine_links_baseline_and_skink_memory_side_by_side(tmp_path):
     baseline, ours = tmp_path / "baseline", tmp_path / "ours"
-    for results, name in ((baseline, "milamem_locomo"), (ours, "skink_memory_locomo"), (ours, "half_started")):
-        (results / "locomo" / name).mkdir(parents=True)
-    (baseline / "locomo" / "milamem_locomo" / "runs.jsonl").write_text("{}\n")
-    (ours / "locomo" / "skink_memory_locomo" / "runs.jsonl").write_text("{}\n")
+    for results, name in ((baseline, "milamem_locomo"), (ours, "skink_memory_locomo"), (ours, "skink_memory_governed_locomo")):
+        (results / name / name).mkdir(parents=True)
+    (baseline / "milamem_locomo" / "milamem_locomo" / "runs.jsonl").write_text("{}\n")
+    (ours / "skink_memory_locomo" / "skink_memory_locomo" / "runs.jsonl").write_text("{}\n")
+    (ours / "skink_memory_locomo" / "run_config.yaml").write_text("")
     combined = tmp_path / "combined"
     heams_report.combine(combined, baseline, ours)
     heams_report.combine(combined, baseline, ours)  # rerunning replaces the links
-    assert sorted(p.name for p in combined.iterdir()) == ["milamem_locomo", "skink_memory_locomo"]
-    assert (combined / "milamem_locomo").resolve() == (baseline / "locomo" / "milamem_locomo").resolve()
+    # The governed arm failed before recording a run; it is still listed.
+    assert sorted(p.name for p in combined.iterdir()) == [
+        "milamem_locomo", "skink_memory_governed_locomo", "skink_memory_locomo"
+    ]
+    assert (combined / "milamem_locomo").resolve() == (baseline / "milamem_locomo" / "milamem_locomo").resolve()
+
+
+def test_summary_says_why_an_experiment_failed_before_running(tmp_path):
+    results = tmp_path / "results"
+    failed = results / "skink_memory_stale"
+    failed.mkdir(parents=True)
+    (failed / "run_status.json").write_text(json.dumps({"success": False, "error": "dataset gated"}))
+    summary = heams_report.write_summary(
+        tmp_path, results, "c09771f", "smoke", expected=["skink_memory_stale", "skink_memory_governed_stale"]
+    ).read_text()
+    assert "| skink_memory_stale | failed: dataset gated |" in summary
+    assert "| skink_memory_governed_stale | not run |" in summary
+
+
+IDENTITY = {"heams_commit": "c09771f", "run": "full-limit20"}
+
+
+def test_a_folder_from_another_run_size_is_refused(tmp_path):
+    folder = tmp_path / "out"
+    heams_report.claim_folder(folder, {**IDENTITY, "run": "full"}, clear=False, flag="--overwrite")
+    (folder / "results").mkdir()
+    with pytest.raises(SystemExit, match="--overwrite"):
+        heams_report.claim_folder(folder, IDENTITY, clear=False, flag="--overwrite")
+    assert (folder / "results").is_dir()
+    heams_report.claim_folder(folder, IDENTITY, clear=True, flag="--overwrite")
+    assert not (folder / "results").exists()
+    heams_report.claim_folder(folder, IDENTITY, clear=False, flag="--overwrite")  # same run resumes
+
+
+def test_a_folder_this_tool_did_not_write_is_never_cleared(tmp_path):
+    folder = tmp_path / "home"
+    folder.mkdir()
+    (folder / "notes.txt").write_text("keep me")
+    with pytest.raises(SystemExit):
+        heams_report.claim_folder(folder, IDENTITY, clear=True, flag="--overwrite")
+    assert (folder / "notes.txt").read_text() == "keep me"

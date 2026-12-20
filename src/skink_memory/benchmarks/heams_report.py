@@ -1,6 +1,6 @@
 """Scores skink-memory beside stock MilaMem with HEAMS, in one command:
 
-    withsecrets uv run --group dev python -m skink_memory.benchmarks.heams_report \\
+    OPENAI_API_KEY=... uv run --group dev python -m skink_memory.benchmarks.heams_report \\
         --scale smoke --output-dir ~/.skink-dev/heams/smoke
 
 Both systems get HEAMS's own MilaMem campaign config (`campaigns/milamem.yaml`)
@@ -14,9 +14,15 @@ into `--baseline-dir`, and later runs reuse it: HEAMS resumes a finished run
 without redoing anything. Rerunning into the same `--output-dir` resumes too;
 pass `--overwrite` to rerun skink-memory after a memory or policy change.
 
-HEAMS runs one experiment at a time, so each benchmark is its own HEAMS run
-(baseline first, then skink-memory), and `--jobs` benchmarks run at once.
-Benchmarks don't share datasets, so parallel runs never fetch the same one.
+HEAMS runs one experiment at a time, so every experiment is its own HEAMS run.
+Each benchmark runs its MilaMem baseline first, which also fetches and
+prepares the dataset, then skink-memory's arms side by side; `--jobs`
+benchmarks run at once. Benchmarks don't share datasets, so parallel runs never
+prepare the same one.
+
+An output or baseline folder belongs to one HEAMS commit and run size: reusing
+it for another is refused, unless `--overwrite` (output) or `--rerun-baseline`
+(baseline) clears it first.
 """
 
 from __future__ import annotations
@@ -73,7 +79,12 @@ def checkout(url: str, commit: str) -> Path:
     root = CHECKOUT_ROOT / commit
     package = root / "python_package"
     if (package / "configs").is_dir():
-        return package
+        head = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True
+        ).stdout.strip()
+        if head == commit:
+            return package
+        shutil.rmtree(root)
     root.mkdir(parents=True, exist_ok=True)
     for args in (
         ["init", "--quiet"],
@@ -183,9 +194,10 @@ def limited_benchmarks(benchmarks: Path, limit: int) -> dict[str, str]:
 
 def prepare_configs(
     package: Path, configs: Path, scale: str, limit: int | None = None
-) -> dict[str, tuple[Path, Path]]:
+) -> dict[str, tuple[Path, list[Path]]]:
     """HEAMS's config tree plus the generated arms; returns, per benchmark,
-    its baseline and skink-memory run files."""
+    its baseline run file and one run file per skink-memory arm. Each run
+    holds a single experiment, named after it."""
     shutil.copytree(package / "configs", configs, dirs_exist_ok=True)
     arms, retention_arms = memory_arms(configs / "memory_systems")
     benchmark_configs = limited_benchmarks(configs / "benchmarks", limit) if limit else None
@@ -204,23 +216,60 @@ def prepare_configs(
                 sort_keys=False,
             )
         )
-        run_file = runs / f"{label}_{benchmark}.yaml"
-        run_file.write_text(
-            yaml.safe_dump(
-                run_config(
-                    arms, scale, f"skink_memory_{label}_{benchmark}", retention_arms,
-                    only=benchmark, benchmark_configs=benchmark_configs,
-                ),
-                sort_keys=False,
+        arm_files = []
+        for arm, path in arms.items():
+            arm_file = runs / f"{label}_{arm}_{benchmark}.yaml"
+            arm_file.write_text(
+                yaml.safe_dump(
+                    run_config(
+                        {arm: path}, scale, f"{arm}_{label}_{benchmark}", retention_arms,
+                        only=benchmark, benchmark_configs=benchmark_configs,
+                    ),
+                    sort_keys=False,
+                )
             )
-        )
-        files[benchmark] = (baseline, run_file)
+            arm_files.append(arm_file)
+        files[benchmark] = (baseline, arm_files)
     return files
 
 
+def experiment_name(run_file: Path) -> str:
+    return yaml.safe_load(run_file.read_text())["experiments"][0]["name"]
+
+
+IDENTITY = "heams_report.json"
+# What this tool writes into an output folder; a folder holding anything else
+# without the identity file is never cleared.
+OWN_FILES = {IDENTITY, "configs", "results", "logs", "combined", "report.md"}
+
+
+def claim_folder(folder: Path, identity: dict, *, clear: bool, flag: str) -> None:
+    """A results folder holds one HEAMS commit and run size. HEAMS resumes
+    whatever run a folder already holds and ignores the new run file, so a
+    folder from another size would be reported as this one."""
+    marker = folder / IDENTITY
+    held = json.loads(marker.read_text()) if marker.exists() else None
+    occupied = folder.is_dir() and any(path.name != IDENTITY for path in folder.iterdir())
+    if occupied and held != identity:
+        foreign = held is None and any(path.name not in OWN_FILES for path in folder.iterdir())
+        if not clear or foreign:
+            raise SystemExit(
+                f"{folder} holds {held or 'another run'}, not {identity}: "
+                f"use another folder, or {flag} to clear it."
+            )
+        shutil.rmtree(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    marker.write_text(json.dumps(identity))
+
+
 def experiments_in(results: Path) -> list[Path]:
-    """Experiment folders with recorded runs, under per-benchmark run folders."""
-    return sorted(runs.parent for runs in results.glob("*/*/runs.jsonl")) if results.is_dir() else []
+    """Experiment folders, each inside its own run folder, including ones
+    that failed before recording a run."""
+    if not results.is_dir():
+        return []
+    return sorted(
+        path for path in results.glob("*/*") if path.is_dir() and path.name == path.parent.name
+    )
 
 
 def combine(combined: Path, *results_dirs: Path) -> None:
@@ -246,11 +295,16 @@ def experiment_cost(experiment: Path) -> float:
 
 
 def experiment_status(experiment: Path) -> str:
-    """From the recorded runs, not `run_status.json`: HEAMS records a scenario
-    that raised as a run, and its run status still says success."""
+    """From the recorded runs first: HEAMS records a scenario that raised as a
+    run, and its `run_status.json` still says success. An experiment that
+    failed before running anything has only its run status to say why."""
     runs = experiment / "runs.jsonl"
     lines = [json.loads(line) for line in runs.read_text().splitlines() if line.strip()] if runs.exists() else []
     if not lines:
+        status_file = experiment / "run_status.json"
+        status = json.loads(status_file.read_text()) if status_file.exists() else {}
+        if status.get("success") is False:
+            return f"failed: {status.get('error', 'no reason recorded')}"
         return "not run"
     for run in lines:
         audit = run.get("audit") or {}
@@ -259,7 +313,9 @@ def experiment_status(experiment: Path) -> str:
     return f"{len(lines)} run" + ("s" if len(lines) != 1 else "")
 
 
-def write_summary(output_dir: Path, results: Path, commit: str, scale: str) -> Path:
+def write_summary(
+    output_dir: Path, results: Path, commit: str, scale: str, expected: list[str] | None = None
+) -> Path:
     total = sum(experiment_cost(path.parent) for path in results.glob("*/runs.jsonl"))
     lines = [
         f"# skink-memory beside stock MilaMem (HEAMS {commit[:7]}, {scale})",
@@ -274,7 +330,9 @@ def write_summary(output_dir: Path, results: Path, commit: str, scale: str) -> P
     for dimension, benchmarks in DIMENSIONS:
         lines += [f"## {dimension}", "", "| Benchmark | Experiment | Status | Cost | Report |", "| --- | --- | --- | --- | --- |"]
         for benchmark in benchmarks:
-            for experiment in sorted(results.glob(f"*_{benchmark}")):
+            names = {path.name for path in results.glob(f"*_{benchmark}")}
+            names |= {name for name in expected or [] if name.endswith(f"_{benchmark}")}
+            for experiment in sorted(results / name for name in names):
                 status = experiment_status(experiment)
                 report = experiment / "report.md"
                 link = f"[report]({report.relative_to(output_dir)})" if report.exists() else ""
@@ -302,24 +360,30 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--overwrite", action="store_true", help="rerun skink-memory instead of resuming")
     parser.add_argument(
+        "--rerun-baseline", action="store_true", help="rerun the MilaMem baseline instead of reusing it"
+    )
+    parser.add_argument(
         "--limit", type=int, help="with --scale full, cap each benchmark at this many samples"
     )
-    parser.add_argument("--jobs", type=int, default=4, help="benchmarks to run at once (default 4)")
+    parser.add_argument("--jobs", type=int, default=5, help="benchmarks to run at once (default 5)")
     args = parser.parse_args(argv)
+    if args.limit is not None and (args.scale != "full" or args.limit < 1):
+        parser.error("--limit takes a positive number, with --scale full")
 
     if not os.environ.get("OPENAI_API_KEY"):
-        print("OPENAI_API_KEY is not set: run under `withsecrets` or export it.", file=sys.stderr)
+        print("OPENAI_API_KEY is not set.", file=sys.stderr)
         return 2
 
     url, commit = heams_source()
     package = checkout(url, commit)
+    label = run_label(args.scale, args.limit)
+    identity = {"heams_commit": commit, "run": label}
     output_dir = args.output_dir.expanduser().resolve()
+    baseline_results = (args.baseline_dir or BASELINE_ROOT / commit / label).expanduser().resolve()
+    claim_folder(output_dir, identity, clear=args.overwrite, flag="--overwrite")
+    claim_folder(baseline_results, identity, clear=args.rerun_baseline, flag="--rerun-baseline")
     configs = output_dir / "configs"
     results = output_dir / "results"
-    if args.limit is not None and (args.scale != "full" or args.limit < 1):
-        parser.error("--limit takes a positive number, with --scale full")
-    label = run_label(args.scale, args.limit)
-    baseline_results = (args.baseline_dir or BASELINE_ROOT / commit / label).expanduser().resolve()
     run_files = prepare_configs(package, configs, args.scale, args.limit)
     logs = output_dir / "logs"
     logs.mkdir(parents=True, exist_ok=True)
@@ -332,30 +396,34 @@ def main(argv: list[str] | None = None) -> int:
     }
     heams = [sys.executable, "-m", "heams.cli"]
 
-    def run_benchmark(benchmark: str) -> int:
-        baseline_run, run_file = run_files[benchmark]
-        with (logs / f"{benchmark}.log").open("a") as log:
-            baseline_exit = subprocess.run(
-                [*heams, "run", "--config", str(baseline_run), "--output-dir", str(baseline_results / benchmark)],
-                env=env, stdout=log, stderr=subprocess.STDOUT,
-            ).returncode
-            run = [*heams, "run", "--config", str(run_file), "--output-dir", str(results / benchmark)]
-            if args.overwrite:
-                run.append("--overwrite")
-            run_exit = subprocess.run(run, env=env, stdout=log, stderr=subprocess.STDOUT).returncode
-        print(f"{benchmark}: baseline exited {baseline_exit}, skink-memory exited {run_exit}", flush=True)
-        return run_exit or baseline_exit
+    def run_one(run_file: Path, results_dir: Path, overwrite: bool) -> int:
+        name = experiment_name(run_file)
+        run = [*heams, "run", "--config", str(run_file), "--output-dir", str(results_dir / name)]
+        if overwrite:
+            run.append("--overwrite")
+        with (logs / f"{name}.log").open("a") as log:
+            code = subprocess.run(run, env=env, stdout=log, stderr=subprocess.STDOUT).returncode
+        print(f"{name}: exited {code}", flush=True)
+        return code
+
+    def run_benchmark(benchmark: str) -> list[int]:
+        baseline_run, arm_runs = run_files[benchmark]
+        codes = [run_one(baseline_run, baseline_results, args.rerun_baseline)]
+        with ThreadPoolExecutor(max_workers=len(arm_runs)) as arms:
+            codes += arms.map(lambda arm_run: run_one(arm_run, results, args.overwrite), arm_runs)
+        return codes
 
     with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
-        exits = list(pool.map(run_benchmark, run_files))
+        exits = [code for codes in pool.map(run_benchmark, run_files) for code in codes]
     run_exit = next((code for code in exits if code), 0)
-    if not experiments_in(results):
+    if not any((experiment / "runs.jsonl").exists() for experiment in experiments_in(results)):
         print(f"heams runs exited {run_exit} with no skink-memory results to report; see {logs}.", file=sys.stderr)
         return run_exit or 1
     # Failed experiments still leave partial results worth reading.
     for done in (baseline_results, results):
-        for run_dir in sorted({experiment.parent for experiment in experiments_in(done)}):
-            subprocess.run([*heams, "generate-report", "--results-dir", str(run_dir)], env=env, check=True)
+        for experiment in experiments_in(done):
+            if (experiment / "runs.jsonl").exists():
+                subprocess.run([*heams, "generate-report", "--results-dir", str(experiment.parent)], env=env)
     combined = output_dir / "combined"
     combine(combined, baseline_results, results)
     subprocess.run(
@@ -370,7 +438,8 @@ def main(argv: list[str] | None = None) -> int:
         env=env,
         check=True,
     )
-    print(write_summary(output_dir, combined, commit, label))
+    expected = [experiment_name(path) for baseline, arms in run_files.values() for path in (baseline, *arms)]
+    print(write_summary(output_dir, combined, commit, label, expected))
     return run_exit
 
 

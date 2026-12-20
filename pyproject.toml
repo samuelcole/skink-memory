@@ -22,8 +22,9 @@ skink-memory = "skink_memory.cli:main"
 # Dev-only: makes skink-memory discoverable as a HEAMS memory system, for
 # scoring it beside stock MilaMem (SKK-9). `heams_adapter` imports the real
 # `heams` package, a `dev` dependency group member below, never a
-# packaged-runtime dependency, so this entry point stays inert in a
-# production install: nothing calls `entry_point.load()` on it there.
+# packaged-runtime dependency. Only HEAMS loads `heams.memory_systems` entry
+# points, so this one is inert wherever HEAMS isn't installed; where it is,
+# HEAMS imports the adapter whenever it lists memory systems.
 [project.entry-points."heams.memory_systems"]
 skink_memory = "skink_memory.benchmarks.heams_adapter:skink_memory_plugin"
 
