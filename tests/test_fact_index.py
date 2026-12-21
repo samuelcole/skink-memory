@@ -187,31 +187,6 @@ async def test_a_fact_the_model_repeats_is_stored_once(tmp_path):
     assert sorted(record["content"] for record in _canonical(tmp_path)) == sorted([LEITH, VEGETARIAN])
 
 
-async def test_forgetting_a_fact_takes_its_message_out_of_recall(tmp_path):
-    """The other facts of a message stay, but no longer quote it: the message
-    still says what the user asked to forget."""
-    other = "I'm also learning to sail."
-    sails = "The user is learning to sail."
-    model = Model(_writer({MESSAGE: [VEGETARIAN, LEITH], other: [sails]}), judges_keep=True)
-    async with mcp_client(
-        backend="milamem", storage=tmp_path, llm="client", sampling_callback=model
-    ) as session:
-        await _retain(session, MESSAGE)
-        await _retain(session, other)
-        forgotten = await session.call_tool("delete", {"query": VEGETARIAN})
-        assert not forgotten.isError, forgotten
-        recalled = await _recall(session, "What does the user eat?", with_source=True)
-
-    by_content = {memory["content"]: memory for memory in recalled}
-    assert set(by_content) == {LEITH, sails}
-    assert "vegetarian" not in json.dumps(recalled)
-    assert by_content[sails]["source"] == other
-    records = _by_content(tmp_path)
-    assert records[VEGETARIAN]["status"] == "deleted"
-    assert records[LEITH]["metadata"]["skink/derived_from"] == {"content": MESSAGE}
-    assert MESSAGE in [record["content"] for record in _raw(tmp_path)]
-
-
 @pytest.mark.parametrize(
     ("said", "fact", "correction", "corrected", "question"),
     [

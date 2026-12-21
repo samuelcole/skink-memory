@@ -6,33 +6,10 @@ from typing import Any, Protocol
 from skink_memory.engine.heams_api.api import MemoryEntry
 
 from ..canonical_helpers import _active_canonical_records
-from ...keep import DERIVED_FROM_META_KEY
 from ...recall_strategies import BaseRecallStrategy, RecallStrategyKind
 from ..storage_type import CanonicalMemoryRecord
 
 _RECORD_ID_KEY = "_canonical_record_id"
-
-
-def _without_forgotten_messages(
-    records: list[CanonicalMemoryRecord],
-) -> list[CanonicalMemoryRecord]:
-    """Drops the quoted message from every fact whose message also held a
-    fact the user deleted, since the message still states it."""
-    forgotten = {record.raw_source_id for record in records if record.status == "deleted"}
-    return [
-        record.model_copy(
-            update={
-                "metadata": {
-                    key: value
-                    for key, value in record.metadata.items()
-                    if key != DERIVED_FROM_META_KEY
-                }
-            }
-        )
-        if record.raw_source_id in forgotten
-        else record
-        for record in records
-    ]
 
 
 def _redirect_superseded(
@@ -86,7 +63,6 @@ class RecallLifecycle:
         *,
         top_k: int,
     ) -> RecallOutcome:
-        records = _without_forgotten_messages(records)
         redirect = runtime.config.recall_redirect_superseded
         if redirect:
             entries = [
