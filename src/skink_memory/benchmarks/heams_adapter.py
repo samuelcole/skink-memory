@@ -226,8 +226,12 @@ def _answering_with(model: str):
     from skink_memory.engine import model_calls
 
     def complete(system: str, messages: list[dict[str, str]]) -> str:
+        # HEAMS runs the agent's memory tools on its own event loop, where
+        # any_llm's sync API otherwise refuses to run.
         response = model_calls.completion(
-            model=model, messages=[{"role": "system", "content": system}, *messages]
+            model=model,
+            messages=[{"role": "system", "content": system}, *messages],
+            allow_running_loop=True,
         )
         return response.choices[0].message.content
 
