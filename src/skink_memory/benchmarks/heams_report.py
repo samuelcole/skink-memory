@@ -3,11 +3,13 @@
     OPENAI_API_KEY=... uv run --group dev python -m skink_memory.benchmarks.heams_report \\
         --scale smoke --output-dir ~/.skink-dev/heams/smoke
 
-Both systems get HEAMS's own MilaMem campaign config (`campaigns/milamem.yaml`)
-at the commit `heams` is installed from, so they use the same models and knobs;
-only `type` differs. skink-memory runs with and without governance: the
-governed arm adds HEAMS's privacy wrapper (deterministic retention and recall
-rules, so no extra model calls).
+MilaMem and the `skink_memory` arms get HEAMS's own MilaMem campaign config
+(`campaigns/milamem.yaml`) at the commit `heams` is installed from, so they use
+the same models and knobs; only `type` differs. skink-memory runs with and
+without governance: the governed arm adds HEAMS's privacy wrapper (deterministic
+retention and recall rules, so no extra model calls). The `skink_memory_shipped`
+arm runs the server's own engine settings instead, with the agents' model
+standing in for the app's, and stores only what the user typed.
 
 Stock MilaMem is pinned, so its baseline runs once per HEAMS commit and scale,
 into `--baseline-dir`, and later runs reuse it: HEAMS resumes a finished run
@@ -28,13 +30,13 @@ it for another is refused, unless `--overwrite` (output) or `--rerun-baseline`
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from importlib import metadata
 from pathlib import Path
 
@@ -45,6 +47,7 @@ BASELINE_ROOT = Path.home() / ".skink-dev" / "heams" / "baselines"
 MILAMEM_CONFIG = "campaigns/milamem.yaml"
 GENERATED = "skink_memory"
 BASELINE_ARMS = {"milamem": MILAMEM_CONFIG}
+SHIPPED_ARM = "skink_memory_shipped"
 
 # (benchmark, agent config, smoke benchmark config, full benchmark config)
 BENCHMARKS = [
@@ -134,6 +137,18 @@ def memory_arms(memory_systems: Path) -> tuple[dict[str, str], dict[str, str]]:
             retention_arms[arm] = f"{GENERATED}/{arm}_retention.yaml"
         (out / f"{arm}.yaml").write_text(yaml.safe_dump(config, sort_keys=False))
         arms[arm] = f"{GENERATED}/{arm}.yaml"
+    # SKK-424: skink-memory as Skink ships it. The app's model is the agent's
+    # own; MilaMem's campaign thinks with its agents' model, which answers here.
+    shipped = {
+        "id": SHIPPED_ARM,
+        "backend_config": {
+            "type": "skink_memory",
+            "name": SHIPPED_ARM,
+            "skink_shipped": {"client_model": milamem["backend_config"]["consolidation"]["llm_model"]},
+        },
+    }
+    (out / f"{SHIPPED_ARM}.yaml").write_text(yaml.safe_dump(shipped, sort_keys=False))
+    arms[SHIPPED_ARM] = f"{GENERATED}/{SHIPPED_ARM}.yaml"
     return arms, retention_arms
 
 
@@ -345,9 +360,12 @@ def write_summary(
     lines = [
         f"# skink-memory beside stock MilaMem (HEAMS {commit[:7]}, {scale})",
         "",
-        "Same models and knobs for both systems: HEAMS's own `campaigns/milamem.yaml`.",
-        "`skink_memory_governed` adds HEAMS's rule-based privacy wrapper. Efficiency (tokens,",
-        "cost, latency, storage) is reported inside every benchmark's report.",
+        "MilaMem, `skink_memory` and `skink_memory_governed` share HEAMS's own",
+        "`campaigns/milamem.yaml`; the governed arm adds HEAMS's rule-based privacy wrapper.",
+        "`skink_memory_shipped` runs the engine as Skink ships it: the server's settings,",
+        "the agents' model in place of the app's, and only what the user typed, through the",
+        "keep-judge. Efficiency (tokens, cost, latency, storage) is reported inside every",
+        "benchmark's report.",
         "",
         f"Model spend HEAMS priced (agent and memory), MilaMem baseline included: ${total:.2f}.",
         "",

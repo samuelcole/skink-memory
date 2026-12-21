@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from skink_memory.engine.heams_api.api import BaseMemorySystem
+
+if TYPE_CHECKING:
+    from skink_memory.engine.milamem import MilaMemConfig
 
 DEFAULT_EMBEDDING = "st:all-MiniLM-L6-v2"
 # "milamem" is the name the app and CLI have always passed; it now means
@@ -22,6 +26,15 @@ def ensure_local_model_cache_env(storage_dir: Path) -> None:
     os.environ.setdefault("SENTENCE_TRANSFORMERS_HOME", str(cache_dir))
 
 
+def engine_config(*, llm: str, embedding: str) -> MilaMemConfig:
+    """The engine settings the server runs with. The HEAMS benchmark's
+    shipped arm (SKK-424) runs these too, so it scores what users get."""
+    from skink_memory.engine.milamem import MilaMemConfig
+    from skink_memory.milamem_config import override_milamem_models
+
+    return override_milamem_models(MilaMemConfig(), llm=llm, embedding=embedding)
+
+
 def build_memory_system(
     backend: str, *, storage_dir: Path, llm: str, embedding: str
 ) -> BaseMemorySystem:
@@ -30,10 +43,9 @@ def build_memory_system(
     storage_dir.mkdir(parents=True, exist_ok=True)
     ensure_local_model_cache_env(storage_dir)
 
-    from skink_memory.milamem_config import override_milamem_models
-    from skink_memory.engine.milamem import MilaMemConfig, MilaMemMemorySystem
+    from skink_memory.engine.milamem import MilaMemMemorySystem
 
-    config = override_milamem_models(MilaMemConfig(), llm=llm, embedding=embedding)
+    config = engine_config(llm=llm, embedding=embedding)
     _warm_embedder(config.recall_strategy.embed_model)
     return MilaMemMemorySystem(config=config, storage_dir=storage_dir)
 

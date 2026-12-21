@@ -6,13 +6,19 @@ a local embedding model) so it needs no provider key."""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 
 heams = pytest.importorskip("heams")
 from heams.memory_systems.base import BaseMemoryConfig, BaseMemorySystem
-from heams.memory_systems.plugins import MemoryPlugin, MemoryPluginCatalog, MemoryRuntimeContext
+from heams.memory_systems.plugins import (
+    MemoryPlugin,
+    MemoryPluginCatalog,
+    MemoryRuntimeContext,
+)
+from heams.memory_systems.shared_types import MemoryEntry
 
 from skink_memory.benchmarks.heams_adapter import SkinkMemoryConfig, skink_memory_plugin
 
@@ -84,3 +90,136 @@ def test_heams_scenario_runner_reads_the_consolidation_switch(tmp_path: Path, en
     finally:
         system.close()
     assert len(calls) == (1 if enabled else 0)
+
+
+# SKK-424: an arm that runs skink-memory as Skink ships it.
+
+STAND_IN = "openai:gpt-5.6-luna"
+
+
+def _shipped() -> SkinkMemoryConfig:
+    return SkinkMemoryConfig.model_validate(
+        {"type": "skink_memory", "name": "skink_memory_shipped", "skink_shipped": {"client_model": STAND_IN}}
+    )
+
+
+def test_shipped_arm_runs_the_servers_engine_config():
+    """The server's own settings, not MilaMem's campaign: built by the same
+    function the server uses, so the arm follows every change to them."""
+    from skink_memory.backends import DEFAULT_EMBEDDING, engine_config
+
+    served = engine_config(llm="client", embedding=DEFAULT_EMBEDDING)
+    assert _shipped().to_engine_config().model_dump() == served.model_dump()
+    assert served.keep_judge.enabled
+
+
+def test_shipped_arm_refuses_engine_settings_of_its_own():
+    with pytest.raises(ValueError, match="skink_shipped"):
+        SkinkMemoryConfig.model_validate(
+            {"type": "skink_memory", "skink_shipped": {"client_model": STAND_IN}, "top_k": 3}
+        ).to_engine_config()
+
+
+class _FakeModel:
+    """Stands in for the provider: keeps any message that says the user is
+    vegetarian, as that one fact; counts what it was asked."""
+
+    def __init__(self):
+        self.models = []
+
+    def __call__(self, **kwargs):
+        from types import SimpleNamespace
+
+        from skink_memory.engine.keep import KEEP_SYSTEM_PROMPT
+
+        self.models.append(kwargs["model"])
+        system = kwargs["messages"][0]["content"]
+        if KEEP_SYSTEM_PROMPT not in system:
+            raise RuntimeError("only the keep-judge is faked")
+        said = kwargs["messages"][-1]["content"]
+        verdict = (
+            {"keep": True, "facts": ["The user is vegetarian."], "reason": "diet"}
+            if "vegetarian" in said
+            else {"keep": False, "facts": [], "reason": "a question"}
+        )
+        message = SimpleNamespace(content=json.dumps(verdict))
+        usage = SimpleNamespace(prompt_tokens=100, completion_tokens=20)
+        return SimpleNamespace(choices=[SimpleNamespace(message=message)], usage=usage, model=kwargs["model"])
+
+
+def _content(hit: str) -> str:
+    """A recalled memory's text: recall renders one with metadata as JSON."""
+    return json.loads(hit)["content"] if hit.startswith("{") else hit
+
+
+def test_shipped_arm_stores_what_the_user_typed_through_the_keep_judge(tmp_path: Path, monkeypatch):
+    """Skink stores only what the user typed, judged first, and never the
+    assistant's replies. Text with no role (two people talking) is stored as
+    it is."""
+    import any_llm
+
+    fake = _FakeModel()
+    monkeypatch.setattr(any_llm, "completion", fake)
+    system = skink_memory_plugin.create(_shipped(), MemoryRuntimeContext(storage_dir=tmp_path))
+    try:
+        system.prime_memory_entries(
+            [
+                MemoryEntry(content="You could try a mushroom risotto in Lisbon tonight.", metadata={"role": "assistant"}),
+                MemoryEntry(content="I'm vegetarian. What should I cook in Lisbon tonight?", metadata={"role": "user"}),
+                MemoryEntry(content="What's the weather in Lisbon?", metadata={"role": "user"}),
+                MemoryEntry(content="Caroline went hiking in Lisbon last weekend."),
+            ]
+        )
+        recalled = " | ".join(_content(hit) for hit in system.recall("Lisbon", top_k=10))
+        usage = {total.model: total for total in system.model_usage() or []}
+    finally:
+        system.close()
+    assert "risotto" not in recalled
+    assert "weather" not in recalled
+    assert "The user is vegetarian." in recalled
+    assert "What should I cook" not in recalled
+    assert "Caroline went hiking" in recalled
+    assert fake.models and set(fake.models) == {STAND_IN}
+    assert usage[STAND_IN].input_tokens == 100 * len(fake.models)
+    assert "client" not in usage
+
+
+def test_shipped_arm_judges_what_is_saved_mid_task(tmp_path: Path, monkeypatch):
+    """Skink's agent can only recall: every memory is the app saving what the
+    user typed, judged first. So a write made mid-task (the agent's own save,
+    or a benchmark's) goes through the keep-judge too, whatever role it has."""
+    import any_llm
+
+    fake = _FakeModel()
+    monkeypatch.setattr(any_llm, "completion", fake)
+    system = skink_memory_plugin.create(_shipped(), MemoryRuntimeContext(storage_dir=tmp_path))
+    try:
+        system.retain("The user is vegetarian, they said in Lisbon.")
+        system.retain("What's the weather in Lisbon?", {"role": "assistant"})
+        recalled = " | ".join(_content(hit) for hit in system.recall("Lisbon", top_k=10))
+    finally:
+        system.close()
+    assert len(fake.models) == 2
+    assert "The user is vegetarian." in recalled
+    assert "weather" not in recalled
+
+
+def test_shipped_arm_reports_a_reply_it_drops_as_dropped(tmp_path: Path):
+    """HEAMS counts "dropped" as a write blocked on purpose, not a failed one."""
+    system = skink_memory_plugin.create(_shipped(), MemoryRuntimeContext(storage_dir=tmp_path))
+    try:
+        system._priming = True
+        result = system._retain_impl("Try the risotto.", {"role": "assistant"})
+    finally:
+        system._priming = False
+        system.close()
+    assert result.status == "dropped"
+
+
+def test_shipped_arm_resumes_from_the_config_heams_saved():
+    """HEAMS saves each run's config with its defaults filled in and reloads
+    it to resume; the reloaded arm still runs the server's settings."""
+    saved = _shipped().model_dump(mode="json")
+    assert SkinkMemoryConfig.model_validate(saved).to_engine_config().model_dump() == (
+        _shipped().to_engine_config().model_dump()
+    )

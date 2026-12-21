@@ -48,7 +48,13 @@ def test_every_arm_validates_through_heams(arms):
 
 
 def test_governance_is_the_only_difference_between_skink_memory_arms(arms):
-    assert set(arms) == {"milamem", "skink_memory", "skink_memory_governed", "skink_memory_governed_retention"}
+    assert set(arms) == {
+        "milamem",
+        "skink_memory",
+        "skink_memory_governed",
+        "skink_memory_governed_retention",
+        "skink_memory_shipped",
+    }
     plain = arms["skink_memory"]["backend_config"]
     governed = arms["skink_memory_governed"]["backend_config"]
     assert {**governed, "name": plain["name"]} == plain
@@ -68,6 +74,21 @@ def test_skink_memory_engine_gets_every_milamem_setting(arms):
         if field in ("type", "name"):
             continue
         assert ours[field] == stock[field], field
+
+
+def test_shipped_arm_thinks_with_the_agents_model(arms):
+    """In Skink, memory asks the app's model, the agent's own. Every agent of
+    MilaMem's campaign runs the model MilaMem's memory thinks with, which
+    answers for it here. Retention policy's agent is HEAMS's recall-only
+    test agent, and isn't a campaign agent."""
+    shipped = arms["skink_memory_shipped"]["backend_config"]
+    assert set(shipped) == {"type", "name", "skink_shipped"}
+    client = shipped["skink_shipped"]["client_model"]
+    assert client == arms["milamem"]["backend_config"]["consolidation"]["llm_model"]
+    agents = heams_report.checkout(*heams_report.heams_source()) / "configs" / "agents"
+    for benchmark, agent, _smoke, _full in heams_report.BENCHMARKS:
+        if agent.startswith("campaigns/"):
+            assert yaml.safe_load((agents / agent).read_text())["model_id"] == client, benchmark
 
 
 def test_retention_twins_only_turn_the_recall_policy_off(arms):
@@ -106,7 +127,7 @@ def test_heams_accepts_every_experiment_before_running(scale, limit, tmp_path, m
     names = []
     for benchmark, (baseline, arm_runs) in run_files.items():
         assert [heams_report.experiment_name(path) for path in (baseline, *arm_runs)] == [
-            f"{arm}_{benchmark}" for arm in ("milamem", "skink_memory", "skink_memory_governed")
+            f"{arm}_{benchmark}" for arm in ("milamem", "skink_memory", "skink_memory_governed", "skink_memory_shipped")
         ]
     for path in (p for baseline, arm_runs in run_files.values() for p in (baseline, *arm_runs)):
         run_config = resolve_run_config(path, output_dir=tmp_path / path.stem)
