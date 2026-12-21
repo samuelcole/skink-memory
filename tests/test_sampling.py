@@ -13,6 +13,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+import pytest
 import anyio
 import mcp.types as types
 
@@ -184,6 +185,23 @@ async def test_an_overheard_conversation_never_supersedes_what_the_user_said(tmp
     ) as session:
         assert not (await _retain(session, FIRST, "user_turn")).isError
         assert not (await _retain(session, SECOND, "conversation")).isError
+
+    assert len(model.requests) == 1
+    records = _records(tmp_path)
+    assert records[FIRST]["status"] == "active"
+    assert records[SECOND]["status"] == "active"
+
+
+@pytest.mark.parametrize(
+    ("older", "newer"), [("conversation", "observed"), ("inferred", "conversation")]
+)
+async def test_a_page_and_a_conversation_never_supersede_each_other(tmp_path, older, newer):
+    model = Model(_verdict("conflict", 0))
+    async with mcp_client(
+        backend="milamem", storage=tmp_path, llm="client", sampling_callback=model
+    ) as session:
+        assert not (await _retain(session, FIRST, older)).isError
+        assert not (await _retain(session, SECOND, newer)).isError
 
     assert len(model.requests) == 1
     records = _records(tmp_path)

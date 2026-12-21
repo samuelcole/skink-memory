@@ -246,3 +246,40 @@ async def test_a_similar_fact_the_model_calls_unrelated_replaces_nothing(tmp_pat
 
     records = _by_content(tmp_path)
     assert records[lives]["status"] == records[works]["status"] == "active"
+
+
+async def test_a_fact_is_never_folded_into_a_memory_the_same_message_replaced(tmp_path):
+    """One stored memory holds two facts; one message changes the first and
+    repeats the second. The repeated fact must stay in recall."""
+    both = "The user lives in Boston and works at Acme."
+    austin, acme = "The user lives in Austin.", "The user works at Acme."
+    said, later = "I live in Boston and work at Acme.", "I live in Austin now, still at Acme."
+    writes = _writer({said: [both], later: [austin, acme]})
+
+    async def answer(params):
+        if "KeepVerdict" in (params.systemPrompt or ""):
+            return await writes(params)
+        text = "".join(m.content.text for m in params.messages)
+        ids = re.findall(r"id='([^']+)'", text)
+        moved = austin in text
+        return _reply(
+            json.dumps(
+                {
+                    "relationship": "conflict" if moved else "duplicate",
+                    "canonical_id": ids[0] if moved else ids[1],
+                    "reasoning": "scripted",
+                }
+            )
+        )
+
+    model = Model(answer, judges_keep=True)
+    async with mcp_client(
+        backend="milamem", storage=tmp_path, llm="client", sampling_callback=model
+    ) as session:
+        await _retain(session, said)
+        await _retain(session, later)
+
+    records = _by_content(tmp_path)
+    assert records[both]["status"] == "superseded"
+    assert records[austin]["status"] == "active"
+    assert records[acme]["status"] == "active"
