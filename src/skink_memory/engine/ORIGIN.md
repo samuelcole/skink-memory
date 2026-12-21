@@ -24,6 +24,7 @@ It was copied from HEAMS commit `c09771f7978646e90580d974e90d92574eeba66e`:
 - `design/canonical_helpers.py`: a memory learned from a web page (`observed`, `inferred`) never supersedes one from another source, in retain and in consolidation.
 
 - `keep.py` and `design/retain/lifecycle.py`: with `keep_judge` on, a message the user typed (provenance source `user_turn`) is judged before it becomes a memory, by the model or by local rules. One that says nothing about the user goes to the raw store only. It's off by default, as in MilaMem; Skink's server turns it on. When the model keeps a message, the facts it writes are projected instead of the message, one canonical record each (`canonical:<raw id>` for the first, `canonical:<raw id>:<n>` after), all with the same `raw_source_id`; each goes through the duplicate check and the retain judge on its own.
+- `design/canonical_helpers.py` and `design/retain/lifecycle.py`: a memory from a page or an overheard conversation never supersedes what the user typed, and an older memory never supersedes, as a conflict, what the user just typed.
 
 Other changes after the copy are in this repo's history. MilaMem at the commit above stays a development dependency, so `tests/test_engine_fork.py` can check that a store either one writes recalls the same in the other.
 

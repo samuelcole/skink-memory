@@ -214,6 +214,15 @@ class RetainLifecycle:
                 except Exception:
                     # Fail open: an LLM outage shouldn't block retain().
                     verdict = None
+                # Skink: a verdict for the older memory would hide what the user
+                # just said, so both stay.
+                if (
+                    verdict is not None
+                    and verdict.relationship == "conflict"
+                    and verdict.canonical_id != canonical_record.id
+                    and typed_by_user(canonical_record.metadata)
+                ):
+                    verdict = None
                 if verdict is not None:
                     record_index_by_id = {
                         record.id: index
