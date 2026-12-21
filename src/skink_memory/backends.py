@@ -26,7 +26,7 @@ def ensure_local_model_cache_env(storage_dir: Path) -> None:
     os.environ.setdefault("SENTENCE_TRANSFORMERS_HOME", str(cache_dir))
 
 
-def engine_config(*, llm: str, embedding: str) -> "MilaMemConfig":
+def engine_config(*, llm: str, embedding: str) -> MilaMemConfig:
     """The engine settings the server runs with. The HEAMS benchmark's
     shipped arm (SKK-424) runs these too, so it scores what users get."""
     from skink_memory.engine.milamem import MilaMemConfig

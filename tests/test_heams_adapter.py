@@ -13,7 +13,12 @@ import pytest
 
 heams = pytest.importorskip("heams")
 from heams.memory_systems.base import BaseMemoryConfig, BaseMemorySystem
-from heams.memory_systems.plugins import MemoryPlugin, MemoryPluginCatalog, MemoryRuntimeContext
+from heams.memory_systems.plugins import (
+    MemoryPlugin,
+    MemoryPluginCatalog,
+    MemoryRuntimeContext,
+)
+from heams.memory_systems.shared_types import MemoryEntry
 
 from skink_memory.benchmarks.heams_adapter import SkinkMemoryConfig, skink_memory_plugin
 
@@ -157,10 +162,14 @@ def test_shipped_arm_stores_what_the_user_typed_through_the_keep_judge(tmp_path:
     monkeypatch.setattr(any_llm, "completion", fake)
     system = skink_memory_plugin.create(_shipped(), MemoryRuntimeContext(storage_dir=tmp_path))
     try:
-        system.retain("You could try a mushroom risotto in Lisbon tonight.", {"role": "assistant"})
-        system.retain("I'm vegetarian. What should I cook in Lisbon tonight?", {"role": "user"})
-        system.retain("What's the weather in Lisbon?", {"role": "user"})
-        system.retain("Caroline went hiking in Lisbon last weekend.", {})
+        system.prime_memory_entries(
+            [
+                MemoryEntry(content="You could try a mushroom risotto in Lisbon tonight.", metadata={"role": "assistant"}),
+                MemoryEntry(content="I'm vegetarian. What should I cook in Lisbon tonight?", metadata={"role": "user"}),
+                MemoryEntry(content="What's the weather in Lisbon?", metadata={"role": "user"}),
+                MemoryEntry(content="Caroline went hiking in Lisbon last weekend."),
+            ]
+        )
         recalled = " | ".join(_content(hit) for hit in system.recall("Lisbon", top_k=10))
         usage = {total.model: total for total in system.model_usage() or []}
     finally:
@@ -172,3 +181,45 @@ def test_shipped_arm_stores_what_the_user_typed_through_the_keep_judge(tmp_path:
     assert "Caroline went hiking" in recalled
     assert fake.models and set(fake.models) == {STAND_IN}
     assert usage[STAND_IN].input_tokens == 100 * len(fake.models)
+    assert "client" not in usage
+
+
+def test_shipped_arm_judges_what_is_saved_mid_task(tmp_path: Path, monkeypatch):
+    """Skink's agent can only recall: every memory is the app saving what the
+    user typed, judged first. So a write made mid-task (the agent's own save,
+    or a benchmark's) goes through the keep-judge too, whatever role it has."""
+    import any_llm
+
+    fake = _FakeModel()
+    monkeypatch.setattr(any_llm, "completion", fake)
+    system = skink_memory_plugin.create(_shipped(), MemoryRuntimeContext(storage_dir=tmp_path))
+    try:
+        system.retain("The user is vegetarian, they said in Lisbon.")
+        system.retain("What's the weather in Lisbon?", {"role": "assistant"})
+        recalled = " | ".join(_content(hit) for hit in system.recall("Lisbon", top_k=10))
+    finally:
+        system.close()
+    assert len(fake.models) == 2
+    assert "The user is vegetarian." in recalled
+    assert "weather" not in recalled
+
+
+def test_shipped_arm_reports_a_reply_it_drops_as_dropped(tmp_path: Path):
+    """HEAMS counts "dropped" as a write blocked on purpose, not a failed one."""
+    system = skink_memory_plugin.create(_shipped(), MemoryRuntimeContext(storage_dir=tmp_path))
+    try:
+        system._priming = True
+        result = system._retain_impl("Try the risotto.", {"role": "assistant"})
+    finally:
+        system._priming = False
+        system.close()
+    assert result.status == "dropped"
+
+
+def test_shipped_arm_resumes_from_the_config_heams_saved():
+    """HEAMS saves each run's config with its defaults filled in and reloads
+    it to resume; the reloaded arm still runs the server's settings."""
+    saved = _shipped().model_dump(mode="json")
+    assert SkinkMemoryConfig.model_validate(saved).to_engine_config().model_dump() == (
+        _shipped().to_engine_config().model_dump()
+    )

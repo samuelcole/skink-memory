@@ -22,6 +22,7 @@ from heams.memory_systems.api import (
     BaseConsolidationConfig,
     BaseMemoryConfig,
     BaseMemorySystem,
+    MemoryEntry,
     MemoryPlugin,
     MemoryRuntimeContext,
     ModelUsage,
@@ -30,7 +31,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from skink_memory.engine.heams_api.api import MemoryEventTarget, MemoryOperationResult
 from skink_memory.engine.milamem import MilaMemConfig, MilaMemMemorySystem
-from skink_memory.engine.model_calls import set_client_completer
+from skink_memory.engine.model_calls import CLIENT_MODEL, set_client_completer
 from skink_memory.provenance import PROVENANCE_META_KEY
 
 # Where the shipped arm's local embedding model is cached, once for every run.
@@ -83,7 +84,7 @@ class SkinkMemoryConfig(BaseMemoryConfig):
     )
     skink_shipped: ShippedSettings | None = None
 
-    def with_runtime_storage(self, storage_dir: Path) -> "SkinkMemoryConfig":
+    def with_runtime_storage(self, storage_dir: Path) -> SkinkMemoryConfig:
         return self
 
     def to_engine_config(self) -> MilaMemConfig:
@@ -92,7 +93,14 @@ class SkinkMemoryConfig(BaseMemoryConfig):
         if self.skink_shipped is not None:
             from skink_memory.backends import DEFAULT_EMBEDDING, engine_config
 
-            own = set(self.model_fields_set) - {"type", "name", "skink_shipped"}
+            # Compare values, not `model_fields_set`: HEAMS saves each run's
+            # config with its defaults filled in and reloads it on resume.
+            keep = {"type", "name", "skink_shipped"}
+            mine = self.model_dump(exclude=keep)
+            stock = type(self)(name=self.name, skink_shipped=self.skink_shipped).model_dump(
+                exclude=keep
+            )
+            own = {key for key in mine.keys() | stock.keys() if mine.get(key) != stock.get(key)}
             if own:
                 raise ValueError(f"skink_shipped runs the server's settings; drop {sorted(own)}")
             return engine_config(llm="client", embedding=DEFAULT_EMBEDDING)
@@ -129,6 +137,7 @@ class SkinkMemorySystem(BaseMemorySystem):
             run_context=run_context,
         )
         self._shipped = config.skink_shipped
+        self._priming = False
         if self._shipped is not None:
             os.environ.setdefault("HF_HOME", str(MODEL_CACHE))
             os.environ.setdefault("SENTENCE_TRANSFORMERS_HOME", str(MODEL_CACHE))
@@ -145,15 +154,26 @@ class SkinkMemorySystem(BaseMemorySystem):
     ) -> MemoryOperationResult:
         if self._shipped is not None:
             role = metadata.get("role")
-            if role is not None and role != "user":
+            if self._priming and role is not None and role != "user":
+                # Skink's app saves only what the user typed, never a reply.
                 return MemoryOperationResult(
                     value="Not stored: Skink keeps only what the user typed.",
-                    status="skipped",
-                    result={"reason": f"role {role}"},
+                    status="dropped",
+                    result={"reason": f"role {role}", "write_count": 0},
                 )
-            if role == "user":
+            if role == "user" or not self._priming:
+                # Skink's agent can only recall; every memory is the app saving
+                # what the user typed, judged first. So a write made mid-task
+                # (the agent's own save, or a benchmark's) is judged as one too.
                 metadata = {**metadata, PROVENANCE_META_KEY: _typed_by_user(metadata)}
         return self._inner._retain_impl(content, metadata)
+
+    def prime_memory_entries(self, entries: list[MemoryEntry]) -> None:
+        self._priming = True
+        try:
+            super().prime_memory_entries(entries)
+        finally:
+            self._priming = False
 
     def _recall_impl(self, query: str, top_k: int) -> MemoryOperationResult:
         return self._inner._recall_impl(query, top_k)
@@ -176,7 +196,13 @@ class SkinkMemorySystem(BaseMemorySystem):
         totals = self._inner.model_usage()
         if totals is None:
             return None
-        return [ModelUsage.model_validate(total.model_dump()) for total in totals]
+        # The shipped arm's "client" calls are answered by the stand-in, whose
+        # own calls carry the tokens; the outer row would count each twice.
+        return [
+            ModelUsage.model_validate(total.model_dump())
+            for total in totals
+            if not (self._shipped is not None and total.model == CLIENT_MODEL)
+        ]
 
     def close(self) -> None:
         self._inner.close()
