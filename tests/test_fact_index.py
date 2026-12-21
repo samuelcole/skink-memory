@@ -12,6 +12,7 @@ import json
 import re
 from pathlib import Path
 
+import pytest
 from conftest import mcp_client
 from skink_memory.omp_exchange import export_bundle
 from test_sampling import Model, _provenance, _reply
@@ -211,3 +212,64 @@ async def test_forgetting_a_fact_takes_its_message_out_of_recall(tmp_path):
     assert records[VEGETARIAN]["status"] == "deleted"
     assert records[LEITH]["metadata"]["skink/derived_from"] == {"content": MESSAGE}
     assert MESSAGE in [record["content"] for record in _raw(tmp_path)]
+
+
+@pytest.mark.parametrize(
+    ("said", "fact", "correction", "corrected", "question"),
+    [
+        (
+            "I live in Leith.",
+            "The user lives in Leith.",
+            "Actually I live in Glasgow now.",
+            "The user lives in Glasgow.",
+            "Where does the user live?",
+        ),
+        (
+            "My partner is called James.",
+            "The user's partner is named James.",
+            "Sorry, my partner is called Taylor.",
+            "The user's partner is named Taylor.",
+            "What is the user's partner called?",
+        ),
+        (
+            "I'm vegetarian.",
+            "The user is vegetarian.",
+            "I don't eat a vegetarian diet any more.",
+            "The user no longer eats a vegetarian diet.",
+            "Is the user vegetarian?",
+        ),
+    ],
+)
+async def test_a_correction_replaces_the_fact_it_corrects(
+    tmp_path, said, fact, correction, corrected, question
+):
+    model = Model(
+        _writer({said: [fact], correction: [corrected]}, relationship="conflict"),
+        judges_keep=True,
+    )
+    async with mcp_client(
+        backend="milamem", storage=tmp_path, llm="client", sampling_callback=model
+    ) as session:
+        await _retain(session, said)
+        await _retain(session, correction)
+        recalled = await _recall(session, question)
+
+    assert [memory["content"] for memory in recalled] == [corrected]
+    records = _by_content(tmp_path)
+    assert records[fact]["status"] == "superseded"
+    assert records[fact]["superseded_by"] == records[corrected]["id"]
+    assert [record["content"] for record in _raw(tmp_path)] == [said, correction]
+
+
+async def test_a_similar_fact_the_model_calls_unrelated_replaces_nothing(tmp_path):
+    home, work = "I live in Leith.", "I work in Glasgow."
+    lives, works = "The user lives in Leith.", "The user works in Glasgow."
+    model = Model(_writer({home: [lives], work: [works]}), judges_keep=True)
+    async with mcp_client(
+        backend="milamem", storage=tmp_path, llm="client", sampling_callback=model
+    ) as session:
+        await _retain(session, home)
+        await _retain(session, work)
+
+    records = _by_content(tmp_path)
+    assert records[lives]["status"] == records[works]["status"] == "active"
