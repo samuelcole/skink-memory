@@ -8,6 +8,7 @@ from ...keep import DERIVED_FROM_META_KEY, KeepJudgeConfig, judge_keep, typed_by
 from ...temporal import resolve_temporal_metadata
 from ..canonical_helpers import (
     _apply_verdict,
+    _untrusted_kind,
     _next_sequence,
     VerdictOutcome,
 )
@@ -173,10 +174,19 @@ class RetainLifecycle:
         if judged is not None and not judged.keep:
             return raw_only("Says nothing about the user; kept in the raw store only.")
 
+        # Skink: repeating what a page or a conversation said makes it the user's.
+        known = (
+            [record for record in dedup_records if _untrusted_kind(record) is None]
+            if typed_by_user(raw_record.metadata)
+            else dedup_records
+        )
+        repeated_ids = {
+            record.id for record in known if any(runtime._is_duplicate(m, [record]) for m in memories)
+        }
         projected = [
             (index, memory, candidate_result)
             for index, (memory, candidate_result) in enumerate(zip(memories, candidate_results))
-            if not (dedup_enabled and runtime._is_duplicate(memory, dedup_records))
+            if not (dedup_enabled and runtime._is_duplicate(memory, known))
         ]
         if not projected:
             return raw_only("Memory already exists; skipping duplicate canonical projection.")
@@ -205,8 +215,9 @@ class RetainLifecycle:
                 and candidate_result.top_record is not None
                 and candidate_result.top_score is not None
                 and candidate_result.top_score >= self.similarity_floor
-                # Skink: an earlier fact of this message may have replaced it.
+                # Skink: this message may already have replaced or repeated it.
                 and candidate_result.top_record.id not in superseded_ids
+                and candidate_result.top_record.id not in repeated_ids
             ):
                 judged_group = [canonical_record, candidate_result.top_record]
                 try:
@@ -240,6 +251,15 @@ class RetainLifecycle:
                     consolidation_reason = verdict_outcome.reason or consolidation_reason
             # Marks it as unchecked so consolidate() knows to compare it later.
             canonical_store.pending_consolidation_ids.append(canonical_record.id)
+
+        # Skink: a fact folded into a memory that a later fact of this message
+        # then replaced would be lost with it.
+        for position, record in enumerate(canonical_store.records):
+            if record.id in superseded_ids and record.superseded_by in superseded_ids:
+                canonical_store.records[position] = record.model_copy(
+                    update={"status": "active", "superseded_by": None, "consolidation_reason": None}
+                )
+                superseded_ids.remove(record.id)
 
         raw_store.records.append(raw_record)
         runtime._save_raw_store(raw_store)
