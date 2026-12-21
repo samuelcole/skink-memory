@@ -37,6 +37,10 @@ NONE_LLM = "none"
 CLIENT_LLM = "client"
 LLM_CHOICES = (NONE_LLM, CLIENT_LLM)
 
+# With the default embedder a fact and its correction ("lives in Leith", "lives
+# in Glasgow") score about 0.67 to 0.77, under MilaMem's floor of 0.85.
+CORRECTION_SIMILARITY_FLOOR = 0.6
+
 
 def override_milamem_models(config: MilaMemConfig, *, llm: str, embedding: str) -> MilaMemConfig:
     if llm not in LLM_CHOICES:
@@ -65,6 +69,11 @@ def override_milamem_models(config: MilaMemConfig, *, llm: str, embedding: str) 
 
     return config.model_copy(
         update={
+            "retain_judge_similarity_floor": (
+                config.retain_judge_similarity_floor
+                if llm == NONE_LLM
+                else CORRECTION_SIMILARITY_FLOOR
+            ),
             "recall_strategy": recall_strategy,
             "dedup_strategy": dedup_strategy,
             "consolidation": consolidation,

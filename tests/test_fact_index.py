@@ -145,8 +145,6 @@ async def test_a_page_never_supersedes_a_fact_the_model_wrote(tmp_path):
 
 async def test_a_newer_message_supersedes_one_fact_and_leaves_the_other(tmp_path):
     later = "actually I eat meat again"
-    # Retain compares only memories similar enough (0.85 with the default
-    # embedder); "pescatarian" against "vegetarian" isn't.
     no_longer = "The user is no longer vegetarian."
     model = Model(
         _writer({MESSAGE: [VEGETARIAN, LEITH], later: [no_longer]}, relationship="conflict"),
