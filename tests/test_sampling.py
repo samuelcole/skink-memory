@@ -24,13 +24,16 @@ SECOND = "My favorite color is green."
 
 def _provenance(source: str = "user_turn") -> dict:
     page = source in ("observed", "inferred")
-    return {
+    provenance = {
         "source": source,
         "chat_id": "chat-1",
         "at": datetime.now(timezone.utc).isoformat(),
         "site": "https://example.com" if page else None,
         "fragment": None,
     }
+    if source == "conversation":
+        provenance["conversation"] = {"id": "talk-1", "title": "Lunch", "lines": [1, 2]}
+    return provenance
 
 
 async def _retain(session, content: str, source: str = "user_turn"):
@@ -170,6 +173,35 @@ async def test_a_page_never_supersedes_what_the_user_said(tmp_path):
     assert len(model.requests) == 1
     records = _records(tmp_path)
     assert _ids_in(model.requests[0]) == [records[SECOND]["id"], records[FIRST]["id"]]
+    assert records[FIRST]["status"] == "active"
+    assert records[SECOND]["status"] == "active"
+
+
+async def test_an_overheard_conversation_never_supersedes_what_the_user_said(tmp_path):
+    model = Model(_verdict("conflict", 0))
+    async with mcp_client(
+        backend="milamem", storage=tmp_path, llm="client", sampling_callback=model
+    ) as session:
+        assert not (await _retain(session, FIRST, "user_turn")).isError
+        assert not (await _retain(session, SECOND, "conversation")).isError
+
+    assert len(model.requests) == 1
+    records = _records(tmp_path)
+    assert records[FIRST]["status"] == "active"
+    assert records[SECOND]["status"] == "active"
+
+
+async def test_an_older_memory_never_hides_what_the_user_just_said(tmp_path):
+    # The model picks the older memory (listed second) as the current one.
+    model = Model(_verdict("conflict", 1))
+    async with mcp_client(
+        backend="milamem", storage=tmp_path, llm="client", sampling_callback=model
+    ) as session:
+        assert not (await _retain(session, FIRST, "user_turn")).isError
+        assert not (await _retain(session, SECOND, "user_turn")).isError
+
+    assert len(model.requests) == 1
+    records = _records(tmp_path)
     assert records[FIRST]["status"] == "active"
     assert records[SECOND]["status"] == "active"
 
