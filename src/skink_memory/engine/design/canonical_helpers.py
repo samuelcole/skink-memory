@@ -57,19 +57,21 @@ def _is_duplicate(
     return any(_duplicate_key(record) == incoming_key for record in active_records)
 
 
-# Skink: a memory learned from a web page (observed, inferred) or overheard in a
-# conversation never replaces one the user gave; the user's newer words can
-# still replace either.
-_UNTRUSTED_SOURCES = frozenset({"observed", "inferred", "conversation"})
+# Skink: a memory learned from a web page or overheard in a conversation only
+# ever replaces one of the same kind; the user's newer words can replace either.
+_UNTRUSTED_KINDS = {"observed": "page", "inferred": "page", "conversation": "conversation"}
 
 
-def _untrusted(record: CanonicalMemoryRecord) -> bool:
+def _untrusted_kind(record: CanonicalMemoryRecord) -> str | None:
     provenance = record.metadata.get("skink/provenance")
-    return isinstance(provenance, dict) and provenance.get("source") in _UNTRUSTED_SOURCES
+    if not isinstance(provenance, dict):
+        return None
+    return _UNTRUSTED_KINDS.get(provenance.get("source"))
 
 
 def _may_supersede(winner: CanonicalMemoryRecord, loser: CanonicalMemoryRecord) -> bool:
-    return not _untrusted(winner) or _untrusted(loser)
+    kind = _untrusted_kind(winner)
+    return kind is None or kind == _untrusted_kind(loser)
 
 
 def _apply_verdict(

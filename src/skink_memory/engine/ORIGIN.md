@@ -21,8 +21,8 @@ It was copied from HEAMS commit `c09771f7978646e90580d974e90d92574eeba66e`:
 ## Changed since
 
 - `model_calls.py`: a call for model `client` goes to a completer the server installs, which asks the app's model over MCP sampling (`skink_memory/sampling.py`). The reply's JSON schema goes in the system prompt, and the reply is checked with the engine's own models, since the app's model has no structured output.
-- `design/canonical_helpers.py`: a memory learned from a web page (`observed`, `inferred`) or overheard in a conversation (`conversation`) never supersedes one from another source, in retain and in consolidation.
-- `design/retain/lifecycle.py`: when the retain judge says an older memory wins a conflict against what the user just typed, both stay.
+- `design/canonical_helpers.py`: a memory learned from a web page (`observed`, `inferred`) or overheard in a conversation (`conversation`) only supersedes one of the same kind, in retain and in consolidation.
+- `design/retain/lifecycle.py`: when the retain judge says an older memory wins a conflict against what the user just typed, both stay. A fact is never folded into a memory that an earlier fact of the same message replaced.
 
 - `keep.py` and `design/retain/lifecycle.py`: with `keep_judge` on, a message the user typed (provenance source `user_turn`) is judged before it becomes a memory, by the model or by local rules. One that says nothing about the user goes to the raw store only. It's off by default, as in MilaMem; Skink's server turns it on. When the model keeps a message, the facts it writes are projected instead of the message, one canonical record each (`canonical:<raw id>` for the first, `canonical:<raw id>:<n>` after), all with the same `raw_source_id`; each goes through the duplicate check and the retain judge on its own.
 

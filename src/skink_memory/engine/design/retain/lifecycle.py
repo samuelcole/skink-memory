@@ -205,6 +205,8 @@ class RetainLifecycle:
                 and candidate_result.top_record is not None
                 and candidate_result.top_score is not None
                 and candidate_result.top_score >= self.similarity_floor
+                # Skink: an earlier fact of this message may have replaced it.
+                and candidate_result.top_record.id not in superseded_ids
             ):
                 judged_group = [canonical_record, candidate_result.top_record]
                 try:
