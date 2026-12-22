@@ -5,7 +5,7 @@ from typing import Any, Literal, NamedTuple, Protocol
 
 from ... import consolidation
 from ...keep import DERIVED_FROM_META_KEY, KeepJudgeConfig, judge_keep, typed_by_user
-from ...temporal import resolve_temporal_metadata
+from ...temporal import resolve_temporal_metadata, said_at
 from ..canonical_helpers import (
     _apply_verdict,
     _untrusted_kind,
@@ -183,12 +183,26 @@ class RetainLifecycle:
         repeated_ids = {
             record.id for record in known if any(runtime._is_duplicate(m, [record]) for m in memories)
         }
+        # Skink: said again, a memory is the newest thing the user said.
+        said_again = False
+        if typed_by_user(raw_record.metadata):
+            for position, record in enumerate(canonical_store.records):
+                if record.id in repeated_ids and said_at(raw_record.metadata) > said_at(
+                    record.metadata
+                ):
+                    provenance = raw_record.metadata["skink/provenance"]
+                    canonical_store.records[position] = record.model_copy(
+                        update={"metadata": {**record.metadata, "skink/provenance": provenance}}
+                    )
+                    said_again = True
         projected = [
             (index, memory, candidate_result)
             for index, (memory, candidate_result) in enumerate(zip(memories, candidate_results))
             if not (dedup_enabled and runtime._is_duplicate(memory, known))
         ]
         if not projected:
+            if said_again:
+                runtime._save_canonical_store(canonical_store)
             return raw_only("Memory already exists; skipping duplicate canonical projection.")
 
         superseded_ids: list[str] = []

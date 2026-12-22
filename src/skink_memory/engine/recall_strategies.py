@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field, model_validator
 from . import model_calls
 from .keep import typed_by_user
 from .retrieval import bm25_top_k, tokenize_text
-from .temporal import parse_temporal_timestamp
+from .temporal import parse_temporal_timestamp, said_at
 
 
 class RecallStrategyKind(str, Enum):
@@ -337,13 +337,6 @@ def cosine_similarity(a: np.ndarray, b: np.ndarray) -> float:
 SAME_TOPIC_FLOOR = 0.6
 
 
-def _said_at(entry: MemoryEntry) -> float:
-    provenance = entry.metadata.get("skink/provenance")
-    at = provenance.get("at") if isinstance(provenance, dict) else None
-    parsed = parse_temporal_timestamp(at)
-    return parsed.timestamp() if parsed is not None else float("-inf")
-
-
 class SemanticRecallStrategy(BaseRecallStrategy):
     """Ranks entries by cosine similarity between query and content embeddings,
     then lets the newest thing the user said about a match lead it (SKK-455).
@@ -419,22 +412,25 @@ class SemanticRecallStrategy(BaseRecallStrategy):
         it, with the match's score. "Over their cold" barely resembles "How am
         I feeling?", so on its own score the client would drop it and keep
         "feeling sick". The older memory stays, right behind."""
-        said_at = [_said_at(entry) for entry in entries]
         typed = [idx for idx, entry in enumerate(entries) if typed_by_user(entry.metadata)]
+        if not typed:
+            return [(idx, scores[idx]) for idx in ranked]
+        said = {idx: said_at(entries[idx].metadata) for idx in {*typed, *ranked}}
         vectors = np.array(self._resolve_entry_vectors(entries), dtype=float)
         norms = np.linalg.norm(vectors, axis=1, keepdims=True)
         vectors = vectors / np.where(norms == 0, 1.0, norms)
 
+        typed_vectors = vectors[typed]
         placed: dict[int, float] = {}
         for match in ranked:
-            similarity = vectors[typed] @ vectors[match] if typed else []
+            similarity = typed_vectors @ vectors[match]
             newer = [
                 idx
                 for idx, similar in zip(typed, similarity)
-                if similar >= SAME_TOPIC_FLOOR and said_at[idx] > said_at[match]
+                if similar >= SAME_TOPIC_FLOOR and said[idx] > said[match]
             ]
             if newer:
-                lead = max(newer, key=lambda idx: (said_at[idx], scores[idx]))
+                lead = max(newer, key=lambda idx: (said[idx], scores[idx]))
                 placed.setdefault(lead, max(scores[lead], scores[match]))
             placed.setdefault(match, scores[match])
         return list(placed.items())
