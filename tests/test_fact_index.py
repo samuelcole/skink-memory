@@ -12,6 +12,7 @@ import json
 import re
 from pathlib import Path
 
+import pytest
 from conftest import mcp_client
 from skink_memory.omp_exchange import export_bundle
 from test_sampling import Model, _provenance, _reply
@@ -144,8 +145,6 @@ async def test_a_page_never_supersedes_a_fact_the_model_wrote(tmp_path):
 
 async def test_a_newer_message_supersedes_one_fact_and_leaves_the_other(tmp_path):
     later = "actually I eat meat again"
-    # Retain compares only memories similar enough (0.85 with the default
-    # embedder); "pescatarian" against "vegetarian" isn't.
     no_longer = "The user is no longer vegetarian."
     model = Model(
         _writer({MESSAGE: [VEGETARIAN, LEITH], later: [no_longer]}, relationship="conflict"),
@@ -186,3 +185,141 @@ async def test_a_fact_the_model_repeats_is_stored_once(tmp_path):
         await _retain(session, MESSAGE)
 
     assert sorted(record["content"] for record in _canonical(tmp_path)) == sorted([LEITH, VEGETARIAN])
+
+
+@pytest.mark.parametrize(
+    ("said", "fact", "correction", "corrected", "question"),
+    [
+        (
+            "I live in Leith.",
+            "The user lives in Leith.",
+            "Actually I live in Glasgow now.",
+            "The user lives in Glasgow.",
+            "Where does the user live?",
+        ),
+        (
+            "My partner is called James.",
+            "The user's partner is named James.",
+            "Sorry, my partner is called Taylor.",
+            "The user's partner is named Taylor.",
+            "What is the user's partner called?",
+        ),
+        (
+            "I'm vegetarian.",
+            "The user is vegetarian.",
+            "I don't eat a vegetarian diet any more.",
+            "The user no longer eats a vegetarian diet.",
+            "Is the user vegetarian?",
+        ),
+    ],
+)
+async def test_a_correction_replaces_the_fact_it_corrects(
+    tmp_path, said, fact, correction, corrected, question
+):
+    model = Model(
+        _writer({said: [fact], correction: [corrected]}, relationship="conflict"),
+        judges_keep=True,
+    )
+    async with mcp_client(
+        backend="milamem", storage=tmp_path, llm="client", sampling_callback=model
+    ) as session:
+        await _retain(session, said)
+        await _retain(session, correction)
+        recalled = await _recall(session, question)
+
+    assert [memory["content"] for memory in recalled] == [corrected]
+    records = _by_content(tmp_path)
+    assert records[fact]["status"] == "superseded"
+    assert records[fact]["superseded_by"] == records[corrected]["id"]
+    assert [record["content"] for record in _raw(tmp_path)] == [said, correction]
+
+
+async def test_a_similar_fact_the_model_calls_unrelated_replaces_nothing(tmp_path):
+    home, work = "I live in Leith.", "I work in Glasgow."
+    lives, works = "The user lives in Leith.", "The user works in Glasgow."
+    model = Model(_writer({home: [lives], work: [works]}), judges_keep=True)
+    async with mcp_client(
+        backend="milamem", storage=tmp_path, llm="client", sampling_callback=model
+    ) as session:
+        await _retain(session, home)
+        await _retain(session, work)
+
+    records = _by_content(tmp_path)
+    assert records[lives]["status"] == records[works]["status"] == "active"
+
+
+@pytest.mark.parametrize("repeated_first", [False, True])
+async def test_a_fact_is_never_folded_into_a_memory_the_same_message_replaced(
+    tmp_path, repeated_first
+):
+    """One stored memory holds two facts; one message changes the first and
+    repeats the second. The repeated fact must stay in recall."""
+    both = "The user lives in Boston and works at Acme."
+    austin, acme = "The user lives in Austin.", "The user works at Acme."
+    said, later = "I live in Boston and work at Acme.", "I live in Austin now, still at Acme."
+    facts = [acme, austin] if repeated_first else [austin, acme]
+    writes = _writer({said: [both], later: facts})
+
+    async def answer(params):
+        if "KeepVerdict" in (params.systemPrompt or ""):
+            return await writes(params)
+        text = "".join(m.content.text for m in params.messages)
+        ids = re.findall(r"id='([^']+)'", text)
+        moved = austin in text
+        return _reply(
+            json.dumps(
+                {
+                    "relationship": "conflict" if moved else "duplicate",
+                    "canonical_id": ids[0] if moved else ids[1],
+                    "reasoning": "scripted",
+                }
+            )
+        )
+
+    model = Model(answer, judges_keep=True)
+    async with mcp_client(
+        backend="milamem", storage=tmp_path, llm="client", sampling_callback=model
+    ) as session:
+        await _retain(session, said)
+        await _retain(session, later)
+
+    records = _by_content(tmp_path)
+    assert records[both]["status"] == "superseded"
+    assert records[austin]["status"] == "active"
+    assert records[acme]["status"] == "active"
+
+
+@pytest.mark.parametrize("repeated_first", [False, True])
+async def test_a_fact_the_message_repeats_is_not_replaced_by_its_other_facts(
+    tmp_path, repeated_first
+):
+    dog, cat = "The user has a dog named Rex.", "The user has a cat named Rex."
+    said, later = "I have a dog named Rex.", "I have a dog and a cat, both named Rex."
+    facts = [dog, cat] if repeated_first else [cat, dog]
+    model = Model(_writer({said: [dog], later: facts}, relationship="conflict"), judges_keep=True)
+    async with mcp_client(
+        backend="milamem", storage=tmp_path, llm="client", sampling_callback=model
+    ) as session:
+        await _retain(session, said)
+        await _retain(session, later)
+
+    records = _by_content(tmp_path)
+    assert records[dog]["status"] == records[cat]["status"] == "active"
+
+
+async def test_a_fact_the_user_repeats_after_a_page_becomes_theirs(tmp_path):
+    glasgow, said = "The user lives in Glasgow.", "I live in Leith."
+    model = Model(_writer({said: [LEITH]}, relationship="conflict"), judges_keep=True)
+    async with mcp_client(
+        backend="milamem", storage=tmp_path, llm="client", sampling_callback=model
+    ) as session:
+        await _retain(session, LEITH, "observed")
+        await _retain(session, said)
+        await _retain(session, glasgow, "observed")
+
+    active = [
+        (record["content"], record["metadata"]["skink/provenance"]["source"])
+        for record in _canonical(tmp_path)
+        if record["status"] == "active"
+    ]
+    assert (LEITH, "user_turn") in active

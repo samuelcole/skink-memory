@@ -223,3 +223,34 @@ def test_shipped_arm_resumes_from_the_config_heams_saved():
     assert SkinkMemoryConfig.model_validate(saved).to_engine_config().model_dump() == (
         _shipped().to_engine_config().model_dump()
     )
+
+
+def test_shipped_arm_reaches_its_model_from_heams_event_loop(tmp_path: Path, monkeypatch):
+    """HEAMS runs the agent's memory tools on its own event loop, where
+    any_llm's sync API refuses to run unless told it may."""
+    import asyncio
+
+    import any_llm
+    from any_llm.utils.aio import run_async_in_sync
+
+    fake = _FakeModel()
+
+    def completion(*, allow_running_loop: bool = False, **kwargs):
+        async def answer():
+            return fake(**kwargs)
+
+        return run_async_in_sync(answer(), allow_running_loop=allow_running_loop)
+
+    monkeypatch.setattr(any_llm, "completion", completion)
+    system = skink_memory_plugin.create(_shipped(), MemoryRuntimeContext(storage_dir=tmp_path))
+
+    async def agent_saves():
+        system.retain("The user said they are vegetarian.")
+
+    try:
+        asyncio.run(agent_saves())
+        recalled = [_content(hit) for hit in system.recall("diet", top_k=10)]
+    finally:
+        system.close()
+    assert fake.models == [STAND_IN]
+    assert recalled == ["The user is vegetarian."]
