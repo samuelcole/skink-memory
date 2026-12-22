@@ -20,9 +20,8 @@ from skink_memory.engine.heams_api.api import MemoryEntry
 from pydantic import BaseModel, Field, model_validator
 
 from . import model_calls
-from .keep import typed_by_user
 from .retrieval import bm25_top_k, tokenize_text
-from .temporal import parse_temporal_timestamp, said_at
+from .temporal import parse_temporal_timestamp
 
 
 class RecallStrategyKind(str, Enum):
@@ -331,15 +330,8 @@ def cosine_similarity(a: np.ndarray, b: np.ndarray) -> float:
     return float(np.dot(a, b) / denom)
 
 
-# Two memories this similar are about the same thing. A fact and what the user
-# later says about it score about 0.6 to 0.75 with the default embedder;
-# unrelated facts about one person rarely pass 0.55.
-SAME_TOPIC_FLOOR = 0.6
-
-
 class SemanticRecallStrategy(BaseRecallStrategy):
-    """Ranks entries by cosine similarity between query and content embeddings,
-    then lets the newest thing the user said about a match lead it (SKK-455).
+    """Ranks entries by cosine similarity between query and content embeddings.
 
     Entry embeddings are resolved via `entry_key_fn` against `embedding_cache`
     and computed (then cached by the caller) on a miss, so repeated recalls
@@ -401,39 +393,9 @@ class SemanticRecallStrategy(BaseRecallStrategy):
         )[:top_k]
 
         return [
-            entries[idx].model_copy(update={"score": score})
-            for idx, score in self._newest_lead(entries, scores, ranked_indices)[:top_k]
+            entries[idx].model_copy(update={"score": scores[idx]})
+            for idx in ranked_indices
         ]
-
-    def _newest_lead(
-        self, entries: list[MemoryEntry], scores: list[float], ranked: list[int]
-    ) -> list[tuple[int, float]]:
-        """Puts the newest thing the user typed about each match just ahead of
-        it, with the match's score. "Over their cold" barely resembles "How am
-        I feeling?", so on its own score the client would drop it and keep
-        "feeling sick". The older memory stays, right behind."""
-        typed = [idx for idx, entry in enumerate(entries) if typed_by_user(entry.metadata)]
-        if not typed:
-            return [(idx, scores[idx]) for idx in ranked]
-        said = {idx: said_at(entries[idx].metadata) for idx in {*typed, *ranked}}
-        vectors = np.array(self._resolve_entry_vectors(entries), dtype=float)
-        norms = np.linalg.norm(vectors, axis=1, keepdims=True)
-        vectors = vectors / np.where(norms == 0, 1.0, norms)
-
-        typed_vectors = vectors[typed]
-        placed: dict[int, float] = {}
-        for match in ranked:
-            similarity = typed_vectors @ vectors[match]
-            newer = [
-                idx
-                for idx, similar in zip(typed, similarity)
-                if similar >= SAME_TOPIC_FLOOR and said[idx] > said[match]
-            ]
-            if newer:
-                lead = max(newer, key=lambda idx: (said[idx], scores[idx]))
-                placed.setdefault(lead, max(scores[lead], scores[match]))
-            placed.setdefault(match, scores[match])
-        return list(placed.items())
 
 
 _cross_encoder_cache: dict[str, Any] = {}

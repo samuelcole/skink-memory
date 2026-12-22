@@ -3,8 +3,14 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Literal, NamedTuple, Protocol
 
-from ... import consolidation
-from ...keep import DERIVED_FROM_META_KEY, KeepJudgeConfig, judge_keep, typed_by_user
+from ... import consolidation, same_thing
+from ...keep import (
+    DERIVED_FROM_META_KEY,
+    JUDGED_BY_RULES,
+    KeepJudgeConfig,
+    judge_keep,
+    typed_by_user,
+)
 from ...temporal import resolve_temporal_metadata, said_at
 from ..canonical_helpers import (
     _apply_verdict,
@@ -28,6 +34,8 @@ class CandidateResult(NamedTuple):
     records: list[CanonicalMemoryRecord]
     top_record: CanonicalMemoryRecord | None = None
     top_score: float | None = None
+    # Most similar first, each with its score.
+    ranked: list[tuple[CanonicalMemoryRecord, float]] = []
 
 
 @dataclass(slots=True)
@@ -83,6 +91,48 @@ class RetainRuntime(Protocol):
 
 
 class RetainLifecycle:
+    @staticmethod
+    def _link_news(
+        runtime: RetainRuntime,
+        canonical_store: CanonicalMemoryStoreState,
+        new: CanonicalMemoryRecord,
+        earlier: list[CanonicalMemoryRecord],
+    ) -> bool:
+        """Skink: keeps, on what the user just said, which earlier memories it
+        is news about, so it can lead them at recall. False when the model
+        didn't answer."""
+        # `new` itself is superseded when it only repeats an earlier memory.
+        position = next(
+            (
+                index
+                for index, record in enumerate(canonical_store.records)
+                if record.id == new.id and record.status == "active"
+            ),
+            None,
+        )
+        if position is None or not earlier:
+            return True
+        try:
+            about = same_thing.judge_same_thing(
+                runtime.config.consolidation.llm_model,
+                new.content,
+                [record.content for record in earlier],
+            )
+        except Exception:
+            # Fail open, as above: unlinked, it ranks by its own score.
+            return False
+        if about:
+            record = canonical_store.records[position]
+            canonical_store.records[position] = record.model_copy(
+                update={
+                    "metadata": {
+                        **record.metadata,
+                        same_thing.NEWS_ABOUT_META_KEY: [earlier[i].id for i in about],
+                    }
+                }
+            )
+        return True
+
     def __init__(
         self, *, similarity_floor: float, keep_judge: KeepJudgeConfig | None = None
     ) -> None:
@@ -207,6 +257,7 @@ class RetainLifecycle:
 
         superseded_ids: list[str] = []
         consolidation_reason: str | None = None
+        model_answers = judged is None or judged.reason != JUDGED_BY_RULES
         for index, memory, candidate_result in projected:
             canonical_record = runtime._canonical_projector.project(raw_record)
             if facts:
@@ -241,6 +292,7 @@ class RetainLifecycle:
                 except Exception:
                     # Fail open: an LLM outage shouldn't block retain().
                     verdict = None
+                    model_answers = False
                 # Skink: a verdict for the older memory would hide what the user
                 # just said, so both stay.
                 if (
@@ -263,6 +315,20 @@ class RetainLifecycle:
                     )
                     superseded_ids.extend(verdict_outcome.superseded_ids)
                     consolidation_reason = verdict_outcome.reason or consolidation_reason
+            # A model that just failed isn't made to time out again.
+            if model_answers and typed_by_user(canonical_record.metadata):
+                model_answers = self._link_news(
+                    runtime,
+                    canonical_store,
+                    canonical_record,
+                    [
+                        record
+                        for record, score in candidate_result.ranked
+                        if score >= same_thing.ASK_FLOOR
+                        and record.id not in superseded_ids
+                        and record.id not in repeated_ids
+                    ][: same_thing.ASK_AT_MOST],
+                )
             # Marks it as unchecked so consolidate() knows to compare it later.
             canonical_store.pending_consolidation_ids.append(canonical_record.id)
 

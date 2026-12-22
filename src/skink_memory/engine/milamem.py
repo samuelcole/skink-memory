@@ -18,7 +18,7 @@ from skink_memory.engine.heams_api.api import (
 )
 from pydantic import BaseModel, Field, model_validator
 
-from . import model_calls
+from . import model_calls, same_thing
 from .consolidation import ConsolidationConfig
 from .dedup_strategies import (
     DedupStrategyConfig,
@@ -316,7 +316,8 @@ class MilaMemMemorySystem(BaseMemorySystem):
         """Up to `dedup_strategy.candidate_k` windowed active records ranked
         most likely to duplicate/conflict with `content`, plus the
         top-ranked one and its score as `top_record`/`top_score`.
-        `.records` stays in chronological (not rank) order."""
+        `.records` stays in chronological (not rank) order. `.ranked` holds
+        the most similar ones, for asking which `content` is news about."""
         windowed = self._windowed_active_canonical_records(records, now=now)
         if not windowed:
             return CandidateResult(records=[], top_score=None)
@@ -329,21 +330,31 @@ class MilaMemMemorySystem(BaseMemorySystem):
             )
             for r in windowed
         ]
-        top_k = min(self.config.dedup_strategy.candidate_k, len(entries))
-        ranked = self._dedup_strategy.candidates(entries, content, top_k)
+        top_k = self.config.dedup_strategy.candidate_k
+        ranked = self._dedup_strategy.candidates(
+            entries, content, min(max(top_k, same_thing.ASK_AT_MOST), len(entries))
+        )
         if not ranked:
             return CandidateResult(records=[], top_score=None)
-        ranked_ids = {e.metadata.get(self._CANDIDATE_ID_METADATA_KEY) for e in ranked}
+        ranked_ids = {
+            e.metadata.get(self._CANDIDATE_ID_METADATA_KEY) for e in ranked[:top_k]
+        }
         matched = [r for r in windowed if r.id in ranked_ids]
-        matched_by_id = {r.id: r for r in matched}
+        windowed_by_id = {r.id: r for r in windowed}
         # Both dedup strategies sort descending, so ranked[0] is top-scored.
         top_entry = ranked[0]
         top_record_id = top_entry.metadata.get(self._CANDIDATE_ID_METADATA_KEY)
         top_record = (
-            matched_by_id.get(top_record_id) if isinstance(top_record_id, str) else None
+            windowed_by_id.get(top_record_id) if isinstance(top_record_id, str) else None
         )
         return CandidateResult(
-            records=matched, top_record=top_record, top_score=top_entry.score
+            records=matched,
+            top_record=top_record,
+            top_score=top_entry.score,
+            ranked=[
+                (windowed_by_id[e.metadata[self._CANDIDATE_ID_METADATA_KEY]], e.score or 0.0)
+                for e in ranked
+            ],
         )
 
     def _is_duplicate(
