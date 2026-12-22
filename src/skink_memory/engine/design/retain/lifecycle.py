@@ -112,6 +112,9 @@ class RetainLifecycle:
         )
         if position is None or not earlier:
             return True
+        # In the order they were said: the model follows a story better than a
+        # list by similarity.
+        earlier = sorted(earlier, key=lambda record: record.sequence)
         try:
             about = same_thing.judge_same_thing(
                 runtime.config.consolidation.llm_model,

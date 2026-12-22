@@ -210,9 +210,18 @@ def test_the_model_is_shown_more_than_the_duplicate_check_is(memory: Memory) -> 
     assert len(memory.asked[-1][1]) == same_thing.ASK_AT_MOST
 
 
+def test_the_model_sees_earlier_memories_in_the_order_they_were_said(memory: Memory) -> None:
+    memory.say("sick again", 1)
+    memory.say("feeling sick", 2)
+    memory.say("reading a lot", 3)
+    memory.say("over their cold", 4)
+    assert memory.asked[-1][1] == ["sick again", "feeling sick", "reading a lot"]
+
+
 def test_an_answer_outside_the_list_is_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
+    answer = {"new_is_about": "c", "something_else": [1], "still_true": [], "changed": [2, 0, 9, 2]}
     monkeypatch.setattr(
-        model_calls, "_client_completer", lambda system, messages: '{"same_thing": [2, 0, 9, 2]}'
+        model_calls, "_client_completer", lambda system, messages: json.dumps(answer)
     )
     assert same_thing.judge_same_thing(model_calls.CLIENT_MODEL, "c", ["a", "b"]) == [1]
 

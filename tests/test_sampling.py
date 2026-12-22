@@ -78,7 +78,9 @@ def _asks_what_it_is_news_about(system_prompt: str | None) -> bool:
     return "SameThingVerdict" in (system_prompt or "")
 
 
-NEWS_ABOUT_NOTHING = json.dumps({"same_thing": []})
+NEWS_ABOUT_NOTHING = json.dumps(
+    {"new_is_about": "scripted", "something_else": [1], "still_true": [], "changed": []}
+)
 
 
 class Model:
