@@ -15,8 +15,9 @@ from . import model_calls, recall_strategies
 
 # On a memory the user typed: ids of the earlier memories it is news about.
 NEWS_ABOUT_META_KEY = "skink/news_about"
-# Which earlier memories are worth asking about, and how many at once.
-ASK_FLOOR = 0.5
+# Which earlier memories are worth asking about, and how many at once. "Forget
+# Julie" and "Julie is going to Tom's party" are only 0.43 alike (SKK-532).
+ASK_FLOOR = 0.4
 ASK_AT_MOST = 20
 
 # Sorting into three lists matters: asked only which notes are about the same
