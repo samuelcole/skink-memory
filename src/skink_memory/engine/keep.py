@@ -53,6 +53,10 @@ class KeepVerdict(BaseModel):
     reason: str = Field(default="", description="Brief justification.")
 
 
+class RulesVerdict(KeepVerdict):
+    """The local rules' verdict, given because no model answered."""
+
+
 class KeepJudgeConfig(BaseModel):
     enabled: bool = Field(
         default=False,
@@ -88,7 +92,7 @@ def judge_keep(content: str, config: KeepJudgeConfig) -> KeepVerdict:
             )
         except Exception:
             pass
-    return KeepVerdict(keep=worth_keeping_by_rules(content), reason="rules")
+    return RulesVerdict(keep=worth_keeping_by_rules(content), reason="rules")
 
 
 def _distinct(facts: list[str]) -> list[str]:

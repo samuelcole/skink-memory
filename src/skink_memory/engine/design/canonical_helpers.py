@@ -1,6 +1,8 @@
 from typing import NamedTuple
 
 from ..consolidation import AnchorVerdict, ConsolidationVerdict
+from ..keep import typed_by_user
+from ..temporal import said_at
 from .storage_type import CanonicalMemoryRecord, RawMemoryRecord
 
 
@@ -110,6 +112,16 @@ def _apply_verdict(
             store_records[index], canonical_id=canonical_id, reason=reason
         )
         superseded_ids.append(record.id)
+        # Skink: said again in other words, the memory kept is the newest
+        # thing the user said, as when they repeat it word for word.
+        if verdict.relationship == "duplicate" and typed_by_user(record.metadata):
+            kept_index = record_index_by_id[canonical_id]
+            kept = store_records[kept_index]
+            if said_at(record.metadata) > said_at(kept.metadata):
+                provenance = record.metadata["skink/provenance"]
+                store_records[kept_index] = kept.model_copy(
+                    update={"metadata": {**kept.metadata, "skink/provenance": provenance}}
+                )
     return VerdictOutcome(superseded_ids=superseded_ids, reason=reason)
 
 

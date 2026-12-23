@@ -132,8 +132,17 @@ def _format_utc(value: datetime) -> str:
     return _as_utc(value).isoformat().replace("+00:00", "Z")
 
 
+def said_at(metadata: dict[str, Any]) -> float:
+    """When a memory was said, from its Skink provenance; -inf when unknown."""
+    provenance = metadata.get("skink/provenance")
+    at = provenance.get("at") if isinstance(provenance, dict) else None
+    parsed = parse_temporal_timestamp(at)
+    return parsed.timestamp() if parsed is not None else float("-inf")
+
+
 __all__ = [
     "add_temporal_metadata",
     "resolve_temporal_metadata",
     "parse_temporal_timestamp",
+    "said_at",
 ]

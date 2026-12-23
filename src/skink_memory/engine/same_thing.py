@@ -1,0 +1,76 @@
+"""Which earlier memories a new one is news about (SKK-455).
+
+At recall, the newest thing the user said about something leads what they said
+before. Similar wording can't tell which memories those are: "reading a lot
+lately" resembles "getting a lot of exercise lately" as much as "over their
+cold" resembles "feeling sick". So the model is asked once, when the memory is
+saved, and the answer is kept with it.
+"""
+
+from __future__ import annotations
+
+from pydantic import BaseModel, Field
+
+from . import model_calls, recall_strategies
+
+# On a memory the user typed: ids of the earlier memories it is news about.
+NEWS_ABOUT_META_KEY = "skink/news_about"
+# Which earlier memories are worth asking about, and how many at once.
+ASK_FLOOR = 0.5
+ASK_AT_MOST = 20
+
+# Sorting into three lists matters: asked only which notes are about the same
+# thing, a small local model says yes to nearly all of them.
+SAME_THING_PROMPT = (
+    "You get a NEW note about a person and a numbered list of EARLIER notes "
+    "about the same person. Sort the numbers of the earlier notes into three "
+    "lists, each number in exactly one:\n"
+    "- changed: the new note tells you what became of the exact thing in it, "
+    "so the earlier note alone would now give an old picture. A new value for "
+    "the same thing, an ending, a recovery, even one the user isn't sure of "
+    "(\"might\", \"thinks\"), is a change. News about how the "
+    "user stands with a person (a break-up, a reunion, a falling-out, a "
+    "death, being asked to forget them) changes every earlier note that names "
+    "that person, even plain facts about them. Being asked to forget a thing "
+    "changes every earlier note about it.\n"
+    "- still_true: it's on the same topic, but it stays as true as it was.\n"
+    "- something_else: it's about another thing, even if the two are worded "
+    "alike.\n"
+    "Examples:\n"
+    "NEW 'The user sprained their ankle.' EARLIER 'The user plays tennis.' "
+    "-> still_true\n"
+    "NEW 'The user's ankle has healed.' EARLIER 'The user sprained their "
+    "ankle.' -> changed\n"
+    "NEW 'The user is planning a weekend in Prague.' EARLIER 'The user is "
+    "planning a week in Japan.' -> something_else\n"
+    "NEW 'The user wants to bake bread this week.' EARLIER 'The user is "
+    "interested in baking.' -> still_true\n"
+    "NEW 'The user asked to forget Karl.' EARLIER 'The user plays chess with "
+    "Karl.' -> changed\n"
+    "NEW 'The user fell out with Karl.' EARLIER 'Karl is a vet.' -> changed"
+)
+
+
+class SameThingVerdict(BaseModel):
+    new_is_about: str = Field(description="What the new note is about, in a few words.")
+    something_else: list[int]
+    still_true: list[int]
+    changed: list[int]
+
+
+def judge_same_thing(llm_model: str, new: str, earlier: list[str]) -> list[int]:
+    """Positions in `earlier` that `new` is news about. The isolated model
+    call, as `judge_cluster` is; raises when no model answers."""
+    listing = "\n".join(f"{number}. {content}" for number, content in enumerate(earlier, 1))
+    recall_strategies._ensure_thread_event_loop()
+    response = model_calls.completion(
+        model=llm_model,
+        messages=[
+            {"role": "system", "content": SAME_THING_PROMPT},
+            {"role": "user", "content": f"NEW: {new}\nEARLIER:\n{listing}"},
+        ],
+        response_format=SameThingVerdict,
+        allow_running_loop=True,
+    )
+    verdict = SameThingVerdict.model_validate_json(response.choices[0].message.content)
+    return sorted({n - 1 for n in verdict.changed if 1 <= n <= len(earlier)})

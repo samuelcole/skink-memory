@@ -74,12 +74,22 @@ def _asks_whether_to_keep(system_prompt: str | None) -> bool:
 KEEP = json.dumps({"keep": True, "reason": "scripted"})
 
 
+def _asks_what_it_is_news_about(system_prompt: str | None) -> bool:
+    return "SameThingVerdict" in (system_prompt or "")
+
+
+NEWS_ABOUT_NOTHING = json.dumps(
+    {"new_is_about": "scripted", "something_else": [1], "still_true": [], "changed": []}
+)
+
+
 class Model:
     """A scripted client model that records what it was asked.
 
     Every typed message is first judged worth keeping (test_keep_judge.py
     covers that); unless `judges_keep` is set, this model keeps everything
-    and leaves those requests out of `requests`.
+    and leaves those requests out of `requests`. It also calls nothing news
+    about an earlier memory (test_newest_leads.py covers that).
     """
 
     def __init__(self, answer, *, judges_keep: bool = False):
@@ -90,6 +100,8 @@ class Model:
     async def __call__(self, context, params: types.CreateMessageRequestParams):
         if not self.judges_keep and _asks_whether_to_keep(params.systemPrompt):
             return _reply(KEEP)
+        if _asks_what_it_is_news_about(params.systemPrompt):
+            return _reply(NEWS_ABOUT_NOTHING)
         self.requests.append(params)
         return await self.answer(params)
 
@@ -264,11 +276,14 @@ class RawClient:
     async def until(self, match) -> dict:
         while True:
             message = await self.receive()
-            if message.get("method") == "sampling/createMessage" and _asks_whether_to_keep(
-                message["params"].get("systemPrompt")
-            ):
-                await self.answer(message["id"], KEEP)
-                continue
+            if message.get("method") == "sampling/createMessage":
+                system_prompt = message["params"].get("systemPrompt")
+                if _asks_whether_to_keep(system_prompt):
+                    await self.answer(message["id"], KEEP)
+                    continue
+                if _asks_what_it_is_news_about(system_prompt):
+                    await self.answer(message["id"], NEWS_ABOUT_NOTHING)
+                    continue
             if match(message):
                 return message
 
@@ -384,8 +399,12 @@ async def test_a_retain_the_client_gives_up_on_is_still_stored(tmp_path):
                 }
             )
             await client.until(lambda m: m.get("id") == second)
-            while third not in _records(tmp_path):
-                await anyio.sleep(0.2)
+            # The app still answers what the server asks about the queued one.
+            async with anyio.create_task_group() as asking:
+                asking.start_soon(client.until, lambda m: False)
+                while third not in _records(tmp_path):
+                    await anyio.sleep(0.2)
+                asking.cancel_scope.cancel()
             # The server must outlive the cancelled request, and still answer.
             recall = await client.request("tools/call", {"name": "recall", "arguments": {"query": "What do I eat?"}})
             answer = await client.until(lambda m: m.get("id") == recall)

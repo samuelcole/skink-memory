@@ -56,7 +56,9 @@ class ConsolidationConfig(BaseConsolidationConfig):
             "true at once and each carries information the others lack. "
             'Hypothetical or conditional statements ("if X changes, I '
             'will ..."), plans, questions and advice never conflict with '
-            "a currently stated fact.\n"
+            "a currently stated fact. Asking to forget someone or something "
+            "is related to earlier records about them: it doesn't make "
+            "those untrue.\n"
             "- unrelated: different subjects (a similarity-search false "
             "positive).\n"
             "When duplicate or conflict, pick the single record id that "
