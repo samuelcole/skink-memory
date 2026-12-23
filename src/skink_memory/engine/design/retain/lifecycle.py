@@ -6,8 +6,8 @@ from typing import Any, Literal, NamedTuple, Protocol
 from ... import consolidation, same_thing
 from ...keep import (
     DERIVED_FROM_META_KEY,
-    JUDGED_BY_RULES,
     KeepJudgeConfig,
+    RulesVerdict,
     judge_keep,
     typed_by_user,
 )
@@ -35,7 +35,7 @@ class CandidateResult(NamedTuple):
     top_record: CanonicalMemoryRecord | None = None
     top_score: float | None = None
     # Most similar first, each with its score.
-    ranked: list[tuple[CanonicalMemoryRecord, float]] = []
+    ranked: tuple[tuple[CanonicalMemoryRecord, float], ...] = ()
 
 
 @dataclass(slots=True)
@@ -260,7 +260,7 @@ class RetainLifecycle:
 
         superseded_ids: list[str] = []
         consolidation_reason: str | None = None
-        model_answers = judged is None or judged.reason != JUDGED_BY_RULES
+        model_answers = not isinstance(judged, RulesVerdict)
         for index, memory, candidate_result in projected:
             canonical_record = runtime._canonical_projector.project(raw_record)
             if facts:

@@ -90,7 +90,7 @@ def _newest_lead(
             ]
             if not newer:
                 return newest
-            newest = max(newer, key=lambda i: (said_at(by_id[i].metadata), i))
+            newest = max(newer, key=lambda i: (said_at(by_id[i].metadata), by_id[i].sequence, i))
 
     scores = {entry.metadata[_RECORD_ID_KEY]: entry.score or 0.0 for entry in selected}
     placed: dict[str, float] = {}

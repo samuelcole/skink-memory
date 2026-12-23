@@ -351,10 +351,10 @@ class MilaMemMemorySystem(BaseMemorySystem):
             records=matched,
             top_record=top_record,
             top_score=top_entry.score,
-            ranked=[
+            ranked=tuple(
                 (windowed_by_id[e.metadata[self._CANDIDATE_ID_METADATA_KEY]], e.score or 0.0)
                 for e in ranked
-            ],
+            ),
         )
 
     def _is_duplicate(

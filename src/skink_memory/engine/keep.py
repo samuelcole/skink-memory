@@ -18,8 +18,6 @@ from .model_calls import completion
 TYPED_BY_USER = "user_turn"
 # On a memory the model wrote from a message: the message, as the user typed it.
 DERIVED_FROM_META_KEY = "skink/derived_from"
-# The reason on a verdict the local rules gave because no model answered.
-JUDGED_BY_RULES = "rules"
 
 KEEP_SYSTEM_PROMPT = (
     "You decide whether a message a person typed to their assistant should be "
@@ -53,6 +51,10 @@ class KeepVerdict(BaseModel):
         description="Each thing the message states about the user, one short sentence each.",
     )
     reason: str = Field(default="", description="Brief justification.")
+
+
+class RulesVerdict(KeepVerdict):
+    """The local rules' verdict, given because no model answered."""
 
 
 class KeepJudgeConfig(BaseModel):
@@ -90,7 +92,7 @@ def judge_keep(content: str, config: KeepJudgeConfig) -> KeepVerdict:
             )
         except Exception:
             pass
-    return KeepVerdict(keep=worth_keeping_by_rules(content), reason=JUDGED_BY_RULES)
+    return RulesVerdict(keep=worth_keeping_by_rules(content), reason="rules")
 
 
 def _distinct(facts: list[str]) -> list[str]:

@@ -244,8 +244,27 @@ def test_saying_it_again_makes_it_the_newest(
 
 
 def test_said_again_it_leads_what_was_news_about_it(memory: Memory) -> None:
-    memory.news = {"over their cold": {"feeling sick"}}
-    memory.say("feeling sick", 1)
-    memory.say("over their cold", 8)
-    memory.say("feeling sick", 9)
+    memory.news = {"feeling sick": {"over their cold"}}
+    memory.say("over their cold", 1)
+    memory.say("feeling sick", 8)
     assert memory.recall() == ["feeling sick"]
+    memory.say("over their cold", 9)
+    assert memory.recall() == ["over their cold", "feeling sick"]
+
+
+def test_said_again_in_other_words_the_kept_memory_is_the_newest(
+    memory: Memory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def keeps_the_older(config: object, records: list) -> ConsolidationVerdict:
+        same = {records[0].content, records[1].content} == {"over their cold", "well again"}
+        return ConsolidationVerdict(
+            relationship="duplicate" if same else "related", canonical_id=records[1].id
+        )
+
+    monkeypatch.setattr(consolidation, "judge_cluster", keeps_the_older)
+    monkeypatch.setitem(VECTORS, "well again", _unit(0.12, 0.69))
+    memory.say("over their cold", 1)
+    memory.say("feeling sick", 8)
+    memory.say("well again", 9)
+    assert memory.records()["well again"]["status"] == "superseded"
+    assert memory.recall() == ["over their cold", "feeling sick"]
