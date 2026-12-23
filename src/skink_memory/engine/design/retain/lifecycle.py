@@ -90,17 +90,48 @@ class RetainRuntime(Protocol):
     ) -> None: ...
 
 
+def _named_by(
+    canonical_store: CanonicalMemoryStoreState, request: CanonicalMemoryRecord
+) -> set[str]:
+    """Ids of the active memories that name whoever `request` asks to forget,
+    leaving out what its own message says."""
+    others = [
+        record
+        for record in canonical_store.records
+        if record.status == "active" and record.sequence != request.sequence
+    ]
+    named = same_thing.names_who_is_forgotten(
+        request.content, [record.content for record in others]
+    )
+    return {others[i].id for i in named}
+
+
+def _news_metadata(
+    canonical_store: CanonicalMemoryStoreState, metadata: dict[str, Any], about: set[str]
+) -> dict[str, Any]:
+    """`metadata`, news about `about` too, kept in the order of the store."""
+    about = about | set(metadata.get(same_thing.NEWS_ABOUT_META_KEY) or ())
+    if not about:
+        return metadata
+    ids = [record.id for record in canonical_store.records if record.id in about]
+    return {**metadata, same_thing.NEWS_ABOUT_META_KEY: ids}
+
+
 class RetainLifecycle:
     @staticmethod
     def _link_news(
         runtime: RetainRuntime,
         canonical_store: CanonicalMemoryStoreState,
         new: CanonicalMemoryRecord,
-        earlier: list[CanonicalMemoryRecord],
+        alike: list[CanonicalMemoryRecord],
+        *,
+        ask: bool,
     ) -> bool:
         """Skink: keeps, on what the user just said, which earlier memories it
-        is news about, so it can lead them at recall. False when the model
-        didn't answer."""
+        is news about, so it can lead them at recall: those the model picks
+        from the ones `alike`, if it's to be asked, and, for a request to
+        forget someone, all that name them. Returns whether the model may be
+        asked again: `ask`, unless it just failed."""
         # `new` itself is superseded when it only repeats an earlier memory.
         position = next(
             (
@@ -110,33 +141,30 @@ class RetainLifecycle:
             ),
             None,
         )
-        if position is None or not earlier:
-            return True
-        # In the order they were said: the model follows a story better than a
-        # list by similarity. Facts from one message share a sequence number,
-        # so this is the order of the store.
-        ids = {record.id for record in earlier}
-        earlier = [record for record in canonical_store.records if record.id in ids]
-        try:
-            about = same_thing.judge_same_thing(
-                runtime.config.consolidation.llm_model,
-                new.content,
-                [record.content for record in earlier],
-            )
-        except Exception:
-            # Fail open, as above: unlinked, it ranks by its own score.
-            return False
-        if about:
-            record = canonical_store.records[position]
-            canonical_store.records[position] = record.model_copy(
-                update={
-                    "metadata": {
-                        **record.metadata,
-                        same_thing.NEWS_ABOUT_META_KEY: [earlier[i].id for i in about],
-                    }
-                }
-            )
-        return True
+        if position is None:
+            return ask
+        about = _named_by(canonical_store, new)
+        if ask and alike:
+            # In the order they were said: the model follows a story better than
+            # a list by similarity. Facts from one message share a sequence
+            # number, so this is the order of the store.
+            ids = {record.id for record in alike}
+            alike = [record for record in canonical_store.records if record.id in ids]
+            try:
+                picked = same_thing.judge_same_thing(
+                    runtime.config.consolidation.llm_model,
+                    new.content,
+                    [record.content for record in alike],
+                )
+                about |= {alike[i].id for i in picked}
+            except Exception:
+                # Fail open, as above: unlinked, it ranks by its own score.
+                ask = False
+        record = canonical_store.records[position]
+        canonical_store.records[position] = record.model_copy(
+            update={"metadata": _news_metadata(canonical_store, record.metadata, about)}
+        )
+        return ask
 
     def __init__(
         self, *, similarity_floor: float, keep_judge: KeepJudgeConfig | None = None
@@ -246,8 +274,14 @@ class RetainLifecycle:
                     record.metadata
                 ):
                     provenance = raw_record.metadata["skink/provenance"]
+                    metadata = {**record.metadata, "skink/provenance": provenance}
+                    # Asked again to forget someone: also about what was said since.
                     canonical_store.records[position] = record.model_copy(
-                        update={"metadata": {**record.metadata, "skink/provenance": provenance}}
+                        update={
+                            "metadata": _news_metadata(
+                                canonical_store, metadata, _named_by(canonical_store, record)
+                            )
+                        }
                     )
                     said_again = True
         projected = [
@@ -320,8 +354,7 @@ class RetainLifecycle:
                     )
                     superseded_ids.extend(verdict_outcome.superseded_ids)
                     consolidation_reason = verdict_outcome.reason or consolidation_reason
-            # A model that just failed isn't made to time out again.
-            if model_answers and typed_by_user(canonical_record.metadata):
+            if typed_by_user(canonical_record.metadata):
                 model_answers = self._link_news(
                     runtime,
                     canonical_store,
@@ -333,6 +366,8 @@ class RetainLifecycle:
                         and record.id not in superseded_ids
                         and record.id not in repeated_ids
                     ][: same_thing.ASK_AT_MOST],
+                    # A model that just failed isn't made to time out again.
+                    ask=model_answers,
                 )
             # Marks it as unchecked so consolidate() knows to compare it later.
             canonical_store.pending_consolidation_ids.append(canonical_record.id)
