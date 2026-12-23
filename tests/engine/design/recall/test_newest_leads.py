@@ -13,7 +13,10 @@ import pytest
 
 from skink_memory.engine import consolidation, model_calls, recall_strategies, same_thing
 from skink_memory.engine.consolidation import ConsolidationConfig, ConsolidationVerdict
+from skink_memory.engine.design.recall.lifecycle import _newest_lead, _same_thing_links
 from skink_memory.engine.design.retain import lifecycle as retain_lifecycle
+from skink_memory.engine.design.storage_type import CanonicalMemoryRecord
+from skink_memory.engine.heams_api.api import MemoryEntry
 from skink_memory.engine.keep import KeepJudgeConfig, KeepVerdict
 from skink_memory.engine.milamem import MilaMemConfig, MilaMemMemorySystem
 
@@ -233,6 +236,38 @@ def test_facts_from_one_message_are_shown_in_the_order_it_states_them(
     memory.say("over their cold", 8)
     # By similarity to "over their cold", "reading a lot" would come first.
     assert memory.asked[-1] == ("over their cold", ["feeling sick", "reading a lot"])
+
+
+def test_a_model_that_calls_its_reason_rules_is_still_asked(
+    memory: Memory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        retain_lifecycle,
+        "judge_keep",
+        lambda content, config: KeepVerdict(keep=True, facts=[content], reason="rules"),
+    )
+    memory.engine._retain_lifecycle.keep_judge = KeepJudgeConfig(enabled=True)
+    memory.say("feeling sick", 1)
+    memory.say("over their cold", 8)
+    assert memory.recall() == ["over their cold", "feeling sick"]
+
+
+def test_of_two_said_at_the_same_time_the_later_one_leads() -> None:
+    def record(record_id: str, sequence: int, day: int) -> CanonicalMemoryRecord:
+        provenance = {"source": "user_turn", "at": f"2026-12-{day:02d}T00:00:00Z"}
+        news = {} if record_id == "old" else {same_thing.NEWS_ABOUT_META_KEY: ["old"]}
+        return CanonicalMemoryRecord.model_construct(
+            id=record_id,
+            content=record_id,
+            metadata={"skink/provenance": provenance, **news},
+            sequence=sequence,
+            status="active",
+        )
+
+    records = [record("old", 1, 1), record("z first", 2, 8), record("a second", 3, 8)]
+    old = MemoryEntry(content="old", metadata={"_canonical_record_id": "old"}, score=0.5)
+    ranked = _newest_lead([old, old], records, _same_thing_links(records))
+    assert ranked[0].content == "a second"
 
 
 def test_an_answer_outside_the_list_is_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
