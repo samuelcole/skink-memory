@@ -74,8 +74,24 @@ def typed_by_user(metadata: dict[str, Any]) -> bool:
 
 
 def judge_keep(content: str, config: KeepJudgeConfig) -> KeepVerdict:
-    """The model's verdict, with the facts it wrote; the rules' verdict,
-    with none, when no model answers."""
+    """The model's verdict, with the facts it wrote; the rules' verdict when
+    no model answers. A request to forget something is always kept."""
+    verdict = _verdict(content, config)
+    requests, nothing_else = _requests_to_forget(content)
+    if not requests:
+        return verdict
+    theirs = [fact for fact in verdict.facts if fact.startswith(ASKED_TO_FORGET)]
+    # The same requests in the model's words, unless it saw more of them.
+    if len(theirs) > len(requests):
+        requests = theirs
+    facts = [fact for fact in verdict.facts if fact not in theirs]
+    # Without facts the message itself is the memory, so what else it says stays.
+    if verdict.keep and not verdict.facts and not nothing_else:
+        facts = [content]
+    return verdict.model_copy(update={"keep": True, "facts": _distinct([*facts, *requests])})
+
+
+def _verdict(content: str, config: KeepJudgeConfig) -> KeepVerdict:
     if config.llm_model is not None:
         try:
             response = completion(
@@ -93,6 +109,78 @@ def judge_keep(content: str, config: KeepJudgeConfig) -> KeepVerdict:
         except Exception:
             pass
     return RulesVerdict(keep=worth_keeping_by_rules(content), reason="rules")
+
+
+# How a request to forget is written down, by the model (KEEP_SYSTEM_PROMPT)
+# and by the rule below. `same_thing.names_who_is_forgotten` reads it.
+ASKED_TO_FORGET = "The user asked to forget "
+
+# Skink says "I have forgotten" whether or not the request is saved, and the
+# model drops some of them (SKK-532). A sentence has to open with the request:
+# "I forgot my keys" and "don't let me forget the milk" ask for something else.
+_FORGET = re.compile(
+    r"(?:(?:hey|ok|okay|now|so|and|also|actually|well|please|just|skink)\b[,\s]*)*"
+    r"(?:(?:can|could|would|will) you\s+|i(?:'d| would) like you to\s+|i (?:want|need) you to\s+)?"
+    r"(?:(?:please|just)\s+)*(?:forget|stop remembering)\s+"
+    r"(?:please\b\s*)?(?:(?:all\s+)?about\s+)?(?P<what>.+)",
+    re.IGNORECASE | re.DOTALL,
+)
+# "everything I told you about Karl" is about Karl.
+_SAID_ABOUT = re.compile(
+    r"(?:everything|anything|all|whatever|what)\s+(?:that\s+)?"
+    r"(?:(?:i|you|we)(?:'ve| have)?\s+(?:ever\s+|just\s+)?"
+    r"(?:said|told you|mentioned|know|remember|saved)\s+)?about\s+(?P<what>.+)",
+    re.IGNORECASE | re.DOTALL,
+)
+# Not a memory: "forget it", "forget to call", "forget what I just said".
+_NOT_A_MEMORY = re.compile(
+    r"(?:it|that|this|them|him|her|me|you|us|those|these)(?:\s+(?:all|then|now))?(?:\s+and\s.*)?"
+    r"|to\s.*|(?:what|whatever|everything|that)\s+i\s+(?:just\s+)?(?:said|asked|wrote|typed)\b.*",
+    re.IGNORECASE | re.DOTALL,
+)
+# Not after an initial, as in "J.R. Smith".
+_SENTENCE_END = re.compile(r"(?<!\b[A-Z]\.)(?<=[.!?])\s+|\n+")
+_SUBJECT = r"(?:i|i'm|i've|i'll|i'd|we|he|she|they|it|it's)\b"
+# "Forget Karl, I'm done with him", but not "forget Karl, Devon and Ann".
+_CLAUSE = re.compile(
+    r"[;:]\s+|\s[-–—]+\s|[(\[]"
+    rf"|,\s*(?=(?:(?:and|but|so|because|since) )?(?:{_SUBJECT}|(?:my|please|thanks|thank|just)\b))"
+    rf"|\s(?=(?:but|so|because|since) {_SUBJECT})",
+    re.IGNORECASE,
+)
+# Perhaps one more clause: "forget Karl and I moved", "the trip Karl and I took".
+_AND_SOMEONE = re.compile(rf"\sand {_SUBJECT}", re.IGNORECASE)
+_THEIR_WORDS = {
+    "i": "they", "me": "them", "my": "their", "mine": "theirs", "myself": "themselves",
+    "i'm": "they're", "i've": "they've", "i'd": "they'd", "i'll": "they'll", "am": "are",
+}  # fmt: skip
+_LONGEST_REQUEST = 200
+
+
+def _requests_to_forget(content: str) -> tuple[list[str], bool]:
+    """What an English message asks to forget, a sentence each as it's written
+    down, and whether it says nothing else but small talk."""
+    requests, nothing_else = [], True
+    for sentence in _SENTENCE_END.split(re.sub(r"[‘’]", "'", content).strip()):
+        asked = _FORGET.fullmatch(sentence.strip())
+        what, *rest = _CLAUSE.split(asked["what"], maxsplit=1) if asked else [""]
+        what = what.rstrip(" ,.!?")
+        about = _SAID_ABOUT.fullmatch(what)
+        if about and not _NOT_A_MEMORY.fullmatch(about["what"]):
+            what = about["what"]
+        if not what or len(what) > _LONGEST_REQUEST or _NOT_A_MEMORY.fullmatch(what):
+            nothing_else &= _is_small_talk(sentence)
+            continue
+        nothing_else &= all(map(_is_small_talk, rest)) and not _AND_SOMEONE.search(what)
+        what = re.sub(
+            r"[A-Za-z']+", lambda word: _THEIR_WORDS.get(word[0].lower(), word[0]), what
+        )
+        requests.append(f"{ASKED_TO_FORGET}{what}.")
+    return requests, nothing_else
+
+
+def _is_small_talk(text: str) -> bool:
+    return all(word in _SMALL_TALK for word in re.findall(r"[a-z']+", text.lower()))
 
 
 def _distinct(facts: list[str]) -> list[str]:
