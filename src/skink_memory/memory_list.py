@@ -23,6 +23,9 @@ from skink_memory.provenance import PROVENANCE_META_KEY
 
 LIST_LIMIT_DEFAULT = 50
 LIST_LIMIT_MAX = 100
+# What an edit keeps of a memory's descriptive fields. The others, a title or a
+# tag for example, are free text that can repeat the old words, so they go too.
+KEPT_FIELDS = ("media_type", "valid_from", "valid_until")
 
 
 class MemoryList:
@@ -67,13 +70,14 @@ class MemoryList:
         origin, identifier, rev = exchange._identity(old, store.origin)
         # Now the person's own words, whoever wrote the memory. It stays news
         # about whatever the old wording was news about.
-        kept = {k: old.metadata[k] for k in (exchange.FIELDS_META_KEY, NEWS_ABOUT_META_KEY) if k in old.metadata}
+        kept = {NEWS_ABOUT_META_KEY: old.metadata[NEWS_ABOUT_META_KEY]} if NEWS_ABOUT_META_KEY in old.metadata else {}
         new_id = uuid.uuid4().hex
         store.append(
             new_id,
             content,
             {
                 **kept,
+                **_kept_fields(old),
                 PROVENANCE_META_KEY: provenance,
                 exchange.REVISION_META_KEY: {"origin": origin, "identifier": identifier, "parents": [rev]},
             },
@@ -100,6 +104,11 @@ class MemoryList:
         record = _find(store, memory_id)
         if record is None or record.status != "deleted" or store.sealed(record) or exchange._is_placeholder(record):
             return {"memory": None}
+        # A newer revision, imported or written through OMP since, has taken
+        # its place.
+        origin, identifier, rev = exchange._identity(record, store.origin)
+        if rev not in store.heads((origin, identifier)):
+            return {"memory": None}
         store._replace(record, status="active", deleted_at=None)
         store.canonical.pending_consolidation_ids.append(record.id)
         store.save()
@@ -113,6 +122,16 @@ def _find(store: _Store, memory_id: str):
 def _current(store: _Store, record) -> bool:
     """What recall reads, less what a tombstone covers."""
     return record.status == "active" and not store.sealed(record)
+
+
+def _kept_fields(record) -> dict[str, Any]:
+    # An imported memory holds them in the object it came as.
+    if exchange.OMP_META_KEY in record.metadata and exchange.REVISION_META_KEY not in record.metadata:
+        fields = record.metadata[exchange.OMP_META_KEY]["object"]
+    else:
+        fields = record.metadata.get(exchange.FIELDS_META_KEY) or {}
+    fields = {k: fields[k] for k in KEPT_FIELDS if k in fields}
+    return {exchange.FIELDS_META_KEY: fields} if fields else {}
 
 
 def _drop_source(store: _Store, record) -> None:

@@ -1,4 +1,4 @@
-"""The stdio MCP server: four tools over one HEAMS memory system, or with
+"""The stdio MCP server: the tools in CONTRACT.md over one HEAMS memory system, or with
 `--surface omp` the Open Memory Protocol runtime calls over the same store."""
 
 from __future__ import annotations

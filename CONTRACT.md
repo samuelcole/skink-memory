@@ -86,11 +86,12 @@ Lets the app show people what's remembered, and lets them reword or forget one m
 | `memory_restore` | `id` | `{ "memory": <the memory> \| null }` |
 
 - The list holds what `recall` can return and nothing else, newest first by provenance `at`. `query` matches the memory's own words, in any case. `total` counts every match, on this page or not.
-- `memory_edit` needs provenance in `_meta`, like `retain`, with source `user_turn`: the words are now the person's. The memory gets a new `id`, is dated by that provenance, and exports as a revision of the old one.
+- `memory_edit` needs provenance in `_meta`, like `retain`, with source `user_turn`: the words are now the person's. The memory gets a new `id`, is dated by that provenance, so it moves to the top of the list, and exports as a revision of the old one. It keeps its media type and validity dates, but not its title, tags, path, evidence or links, which can repeat the old words. An edit that changes no words changes nothing, and returns the memory as it was.
 - `null` or `false` means the memory isn't there any more: it was forgotten, reworded, or replaced by a newer one. Nothing changes then.
 - After an edit or a forget, no recall returns the old words, for any AI. That includes `with_source`: the message the memory was written from is no longer returned with the other memories written from it either.
-- **Forgetting isn't erasure.** The old text stays in the store's files, and a forgotten memory is exported like a deleted one, with `valid_until`. `memory_restore` brings back a forgotten memory, but not a source message that was dropped with it, and not one a tombstone covers.
+- **Forgetting isn't erasure.** The old text stays in the store's files, and a forgotten memory is exported like a deleted one, with `valid_until`. `memory_restore` brings back a forgotten memory, but not a source message that was dropped with it, and not one a tombstone covers or a newer revision has replaced.
 - Saying the same thing again makes a new memory.
+- An `after` that was never in the list gives an empty page.
 
 ## Agent maps
 

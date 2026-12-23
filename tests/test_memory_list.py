@@ -56,11 +56,13 @@ async def test_what_recall_returns_follows_an_edit_a_forget_and_an_undo(tmp_path
         listed = (await _call(session, "memory_list", {})).structuredContent
         assert [m["content"] for m in listed["memories"]] == ["I live in Leith.", "My dog is called Biscuit."]
         assert (listed["total"], listed["more"]) == (2, False)
+        assert [m["provenance"] for m in listed["memories"]] == [_provenance(1), _provenance(0)]
         leith, dog = (m["id"] for m in listed["memories"])
 
         edited = await _call(session, "memory_edit", {"id": dog, "content": " My dog is called Waffle. "}, _provenance(5))
         new = edited.structuredContent["memory"]
         assert new["content"] == "My dog is called Waffle." and new["id"] != dog
+        assert new["provenance"] == _provenance(5)
         recalled = await _recalled(session, "What is my dog called?")
         assert "Waffle" in recalled and "Biscuit" not in recalled
 
@@ -82,10 +84,15 @@ async def test_an_edit_needs_the_persons_own_provenance_and_some_words(tmp_path)
     async with mcp_client(backend="milamem", storage=tmp_path) as session:
         await _call(session, "retain", {"content": "I live in Leith."}, _provenance())
         [memory] = (await _call(session, "memory_list", {})).structuredContent["memories"]
-        for content, provenance in (("I live in Fife.", None), ("I live in Fife.", _provenance(source="conversation")), ("   ", _provenance())):
+        # Valid provenance, but a page's words and not the person's.
+        observed = {**_provenance(source="observed"), "site": "https://shop.example"}
+        assert not (await _call(session, "retain", {"content": "The shop opens at nine."}, observed)).isError
+        for content, provenance in (("I live in Fife.", None), ("I live in Fife.", observed), ("   ", _provenance()), ("x" * 4001, _provenance())):
             assert (await _call(session, "memory_edit", {"id": memory["id"], "content": content}, provenance)).isError
+        for arguments in ({"limit": 0}, {"limit": 101}, {"query": "x" * 1001}, {"after": ""}, {"page": 2}):
+            assert (await _call(session, "memory_list", arguments)).isError, arguments
         listed = (await _call(session, "memory_list", {})).structuredContent
-        assert [m["content"] for m in listed["memories"]] == ["I live in Leith."]
+        assert sorted(m["content"] for m in listed["memories"]) == ["I live in Leith.", "The shop opens at nine."]
 
 
 @pytest.fixture
@@ -112,6 +119,17 @@ def test_the_message_a_memory_came_from_doesnt_bring_it_back(two_facts, change):
         listed.edit(dog, "The user's dog is called Waffle.", _provenance(5))
     recalled = json.dumps(memory.recall_scored("vegetarian dog", 10))
     assert "vegetarian" in recalled and "Biscuit" not in recalled
+    if change == "forget":
+        # Undo brings back the memory, and not the message.
+        listed.restore(dog)
+        assert "I'm vegetarian and" not in json.dumps(memory.recall_scored("vegetarian dog", 10))
+
+
+def test_the_list_goes_by_when_things_were_said(tmp_path):
+    memory, listed = _memory(tmp_path), MemoryList(tmp_path)
+    _retain(memory, "I live in Leith.", 9)
+    _retain(memory, "I play chess.", 3)
+    assert _contents(listed) == ["I live in Leith.", "I play chess."]
 
 
 def test_the_list_pages_and_finds(tmp_path):
@@ -131,7 +149,10 @@ def test_the_list_pages_and_finds(tmp_path):
     assert _contents(listed, after=last) == newest[3:]
     assert _contents(listed)[0] == "I'm allergic to walnuts."
 
-    assert _contents(listed, query=" SISTER ") == ["My sister is a vet."]
+    found = listed.list(query=" SISTER ")
+    assert ([m["content"] for m in found["memories"]], found["total"]) == (["My sister is a vet."], 1)
+    some = listed.list(query="my", limit=1)
+    assert (some["total"], some["more"]) == (2, True)
     assert listed.list(query="peanuts") == {"memories": [], "total": 0, "more": False}
     assert listed.list(after="no such memory")["memories"] == []
 
@@ -165,9 +186,46 @@ def test_undoing_an_edited_then_forgotten_memory_brings_back_the_edit(tmp_path):
 def test_saying_it_again_after_forgetting_makes_a_new_memory(tmp_path):
     memory, listed = _memory(tmp_path), MemoryList(tmp_path)
     _retain(memory, "I live in Leith.")
-    listed.forget(_id(listed, "I live in Leith."))
+    old = _id(listed, "I live in Leith.")
+    listed.forget(old)
     _retain(memory, "I live in Leith.", 5)
     assert _contents(listed) == ["I live in Leith."]
+    assert _id(listed, "I live in Leith.") != old
+
+
+def test_an_edit_that_changes_no_words_changes_nothing(tmp_path):
+    memory, listed = _memory(tmp_path), MemoryList(tmp_path)
+    _retain(memory, "I live in Leith.")
+    [before] = listed.list()["memories"]
+    assert listed.edit(before["id"], "I live in Leith.", _provenance(5)) == {"memory": before}
+    assert listed.list()["memories"] == [before]
+
+
+def test_undo_never_brings_back_what_a_newer_revision_replaced(tmp_path):
+    runtime, listed = OmpRuntime(tmp_path, _memory(tmp_path)), MemoryList(tmp_path)
+    old = runtime.remember({"body": "I live in Leith."}, provenance=_provenance())
+    memory_id = _id(listed, "I live in Leith.")
+    listed.forget(memory_id)
+    runtime.remember({"identifier": old["identifier"], "supersedes": [old["rev"]], "body": "I live in Fife."}, provenance=_provenance(5))
+    assert listed.restore(memory_id) == {"memory": None}
+    assert _contents(listed) == ["I live in Fife."]
+
+
+@pytest.mark.parametrize("imported", [False, True])
+def test_an_edit_keeps_the_details_that_cant_repeat_the_old_words(tmp_path, imported):
+    here, there = tmp_path / "here", tmp_path / "there"
+    details = {"valid_from": "2026-01-01T00:00:00Z", "valid_until": "2027-01-01T00:00:00Z"}
+    repeats = {"title": "Leith", "tags": ["Leith"], "path": "home/Leith", "evidence": [{"quote": "Leith"}]}
+    OmpRuntime(here, _memory(here)).remember({"body": "I live in Leith.", **repeats, **details}, provenance=_provenance())
+    store = here
+    if imported:
+        import_bundle(json.loads(json.dumps(export_bundle(here))), there)
+        store = there
+    listed = MemoryList(store)
+    listed.edit(_id(listed, "I live in Leith."), "I live in Fife.", _provenance(5))
+    [edited] = [m for m in export_bundle(store)["memories"] if m.get("body") == "I live in Fife."]
+    assert {k: edited.get(k) for k in details} == details
+    assert "Leith" not in json.dumps(edited)
 
 
 def test_a_sealed_memory_is_never_listed_or_restored(tmp_path):
@@ -186,5 +244,10 @@ def test_an_edit_and_a_forget_survive_a_backup(tmp_path):
     _retain(memory, "My dog is called Biscuit.", 1)
     listed.edit(_id(listed, "I live in Leith."), "I live in Fife.", _provenance(2))
     listed.forget(_id(listed, "My dog is called Biscuit."))
-    import_bundle(json.loads(json.dumps(export_bundle(here))), there)
+    bundle = json.loads(json.dumps(export_bundle(here)))
+    by_body = {m["body"]: m for m in bundle["memories"]}
+    assert "valid_until" in by_body["My dog is called Biscuit."]
+    old, new = by_body["I live in Leith."], by_body["I live in Fife."]
+    assert (new["identifier"], new["rev"] != old["rev"]) == (old["identifier"], True)
+    import_bundle(bundle, there)
     assert _contents(MemoryList(there)) == ["I live in Fife."]
