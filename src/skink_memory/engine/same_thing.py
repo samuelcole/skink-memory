@@ -9,6 +9,9 @@ saved, and the answer is kept with it.
 
 from __future__ import annotations
 
+import re
+import unicodedata
+
 from pydantic import BaseModel, Field
 
 from . import model_calls, recall_strategies
@@ -50,6 +53,32 @@ SAME_THING_PROMPT = (
     "Karl.' -> changed\n"
     "NEW 'The user fell out with Karl.' EARLIER 'Karl is a vet.' -> changed"
 )
+
+
+# How the keep judge writes such a request down (`keep.KEEP_SYSTEM_PROMPT`).
+_ASKED_TO_FORGET = re.compile(r"The user asked to forget (?:about )?(.+)", re.DOTALL)
+
+
+def names_who_is_forgotten(new: str, earlier: list[str]) -> list[int]:
+    """Positions in `earlier` that name whoever `new` asks to forget.
+
+    The model can miss one, and a plan that names them can be too unlike the
+    request for it to be asked (SKK-532). Only a name counts, so one with a
+    capital, matched as written: "it" is in too many memories, and "Rose" isn't
+    "rose". A hyphen is part of a name: "Ann" isn't "Mary-Ann"."""
+    request = _ASKED_TO_FORGET.fullmatch(unicodedata.normalize("NFC", new).strip())
+    if request is None:
+        return []
+    # The full stop may end the sentence or belong to the name ("J.R.").
+    name = request[1].rstrip(".!").strip()
+    if name == name.lower():
+        return []
+    named = re.compile(rf"(?<![\w-]){re.escape(name)}(?![\w-])")
+    return [
+        position
+        for position, content in enumerate(earlier)
+        if named.search(unicodedata.normalize("NFC", content))
+    ]
 
 
 class SameThingVerdict(BaseModel):
