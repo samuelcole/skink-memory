@@ -13,7 +13,8 @@ import pytest
 
 from skink_memory.engine import consolidation, model_calls, recall_strategies, same_thing
 from skink_memory.engine.consolidation import ConsolidationConfig, ConsolidationVerdict
-from skink_memory.engine.keep import KeepJudgeConfig
+from skink_memory.engine.design.retain import lifecycle as retain_lifecycle
+from skink_memory.engine.keep import KeepJudgeConfig, KeepVerdict
 from skink_memory.engine.milamem import MilaMemConfig, MilaMemMemorySystem
 
 APP_FLOOR = 0.25
@@ -216,6 +217,22 @@ def test_the_model_sees_earlier_memories_in_the_order_they_were_said(memory: Mem
     memory.say("reading a lot", 3)
     memory.say("over their cold", 4)
     assert memory.asked[-1][1] == ["sick again", "feeling sick", "reading a lot"]
+
+
+def test_facts_from_one_message_are_shown_in_the_order_it_states_them(
+    memory: Memory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    facts = {"sick, and reading": ["feeling sick", "reading a lot"]}
+    monkeypatch.setattr(
+        retain_lifecycle,
+        "judge_keep",
+        lambda content, config: KeepVerdict(keep=True, facts=facts.get(content, [content])),
+    )
+    memory.engine._retain_lifecycle.keep_judge = KeepJudgeConfig(enabled=True)
+    memory.say("sick, and reading", 1)
+    memory.say("over their cold", 8)
+    # By similarity to "over their cold", "reading a lot" would come first.
+    assert memory.asked[-1] == ("over their cold", ["feeling sick", "reading a lot"])
 
 
 def test_an_answer_outside_the_list_is_ignored(monkeypatch: pytest.MonkeyPatch) -> None:

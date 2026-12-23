@@ -113,8 +113,10 @@ class RetainLifecycle:
         if position is None or not earlier:
             return True
         # In the order they were said: the model follows a story better than a
-        # list by similarity.
-        earlier = sorted(earlier, key=lambda record: record.sequence)
+        # list by similarity. Facts from one message share a sequence number,
+        # so this is the order of the store.
+        ids = {record.id for record in earlier}
+        earlier = [record for record in canonical_store.records if record.id in ids]
         try:
             about = same_thing.judge_same_thing(
                 runtime.config.consolidation.llm_model,
