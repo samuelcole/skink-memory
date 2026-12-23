@@ -64,6 +64,7 @@ Every `retain` call must carry provenance in the request's `_meta`, set by the t
 | `delete` | `query`: string, 1–1000 chars | `{ "result": string }` |
 | `consolidate` | none | `{ "result": string }` |
 | `map_get`, `map_put`, `map_delete`, `map_list`, `site_tool_get`, `site_tool_put`, `site_tool_delete` | see [Agent maps](#agent-maps) | |
+| `memory_list`, `memory_edit`, `memory_forget`, `memory_restore` | see [The person's list](#the-persons-list) | |
 
 - `source` is the message a memory was written from, as the user typed it. It's returned only with `with_source: true`, and only for a memory written from a message. The app asks for it only for the agent's own recall, never for turn memory.
 - `score` is how relevant the memory is to the query, as the server measures it; skink-memory sends the cosine similarity of their embeddings. A memory that leads an older one (below) carries the older one's score when that's higher, so the floor doesn't drop it. Turn memory leaves out a memory scoring under its floor, so a server whose scores run on another scale should leave `score` out, and its memories are then never filtered.
@@ -72,6 +73,24 @@ Every `retain` call must carry provenance in the request's `_meta`, set by the t
 - Content over a limit is refused, not truncated.
 - Errors are `isError` results with a short message and no stack traces.
 - A client checks `tools/list` for all four tools before use, and treats the server as unavailable otherwise.
+
+## The person's list
+
+Lets the app show people what's remembered, and lets them reword or forget one memory. These four tools are optional: without all four, the app shows no list. Only the app calls them; the agent is never offered them, and pages reach nothing. None of them asks a model.
+
+| Tool | Arguments | Result (`structuredContent`) |
+| --- | --- | --- |
+| `memory_list` | `query`: text to find, up to 1000 chars; `after`: the last `id` of the page before; `limit`: 1–100, default 50 | `{ "memories": [{ "id", "content", "provenance" }], "total": number, "more": boolean }` |
+| `memory_edit` | `id`; `content`: 1–4000 chars | `{ "memory": <the new memory> \| null }` |
+| `memory_forget` | `id` | `{ "forgotten": boolean }` |
+| `memory_restore` | `id` | `{ "memory": <the memory> \| null }` |
+
+- The list holds what `recall` can return and nothing else, newest first by provenance `at`. `query` matches the memory's own words, in any case. `total` counts every match, on this page or not.
+- `memory_edit` needs provenance in `_meta`, like `retain`, with source `user_turn`: the words are now the person's. The memory gets a new `id`, is dated by that provenance, and exports as a revision of the old one.
+- `null` or `false` means the memory isn't there any more: it was forgotten, reworded, or replaced by a newer one. Nothing changes then.
+- After an edit or a forget, no recall returns the old words, for any AI. That includes `with_source`: the message the memory was written from is no longer returned with the other memories written from it either.
+- **Forgetting isn't erasure.** The old text stays in the store's files, and a forgotten memory is exported like a deleted one, with `valid_until`. `memory_restore` brings back a forgotten memory, but not a source message that was dropped with it, and not one a tombstone covers.
+- Saying the same thing again makes a new memory.
 
 ## Agent maps
 
