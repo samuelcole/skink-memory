@@ -159,6 +159,18 @@ def test_a_dissimilar_memory_is_not_asked_about(memory: Memory) -> None:
     assert memory.recall() == ["feeling sick"]
 
 
+def test_a_request_to_forget_leads_a_plan_that_names_the_person(memory: Memory) -> None:
+    # "The user asked to forget Julie." and "Julie is going to Tom's party on
+    # Saturday." are only 0.43 alike (SKK-532).
+    VECTORS.update(
+        {"Julie's going to the party": _unit(0.9, 0.0), "forget Julie": _unit(0.1, 0.618)}
+    )
+    memory.news = {"forget Julie": {"Julie's going to the party"}}
+    memory.say("Julie's going to the party", 1)
+    memory.say("forget Julie", 8)
+    assert memory.recall() == ["forget Julie", "Julie's going to the party"]
+
+
 @pytest.mark.parametrize("source", ["observed", "inferred", "conversation", "import"])
 def test_only_what_the_user_typed_leads(memory: Memory, source: str) -> None:
     memory.say("feeling sick", 1)
