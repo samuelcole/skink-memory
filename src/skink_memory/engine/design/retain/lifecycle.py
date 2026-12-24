@@ -7,7 +7,7 @@ from ... import consolidation, forgotten, same_thing
 from ...keep import (
     ASKED_TO_FORGET,
     CHECKED_META_KEY,
-    CHECKED_ONLY_META_KEY,
+    CHECKED_ONLY,
     CUT,
     DERIVED_FROM_META_KEY,
     KeepJudgeConfig,
@@ -18,6 +18,7 @@ from ...keep import (
 from ...temporal import resolve_temporal_metadata, said_at
 from ..canonical_helpers import (
     _apply_verdict,
+    _normalized_text,
     _untrusted_kind,
     _next_sequence,
     VerdictOutcome,
@@ -222,8 +223,6 @@ class RetainLifecycle:
         content: str,
         metadata: dict[str, Any],
     ) -> RetainOutcome:
-        checked_only = metadata.get(CHECKED_ONLY_META_KEY) is True
-        metadata = {k: v for k, v in metadata.items() if k != CHECKED_ONLY_META_KEY}
         judged = (
             judge_keep(content, self.keep_judge)
             if self.keep_judge.enabled and typed_by_user(metadata)
@@ -371,7 +370,7 @@ class RetainLifecycle:
                 likeness = runtime._likeness([memories[index].removeprefix(ASKED_TO_FORGET)], alike)
                 if max(likeness) >= same_thing.NAMED_FLOOR:
                     shown.add(alike[likeness.index(max(likeness))].id)
-            return shown - unchecked if checked_only else shown
+            return shown - unchecked if CHECKED_ONLY.get() else shown
 
         def ask_about(
             index: int, shown: set[str], superseded_ids: list[str]
@@ -389,14 +388,16 @@ class RetainLifecycle:
         said_again = False
         if checked:
             # And it has been checked now. Its old message hasn't.
+            judged_as = {_normalized_text(memory): memory for memory in memories}
             for position, record in enumerate(canonical_store.records):
-                if record.id in repeated_ids & unchecked and record.content in memories:
+                words = judged_as.get(_normalized_text(record.content))
+                if record.id in repeated_ids & unchecked and words is not None:
                     metadata = {**record.metadata, CHECKED_META_KEY: True}
                     metadata.pop(DERIVED_FROM_META_KEY, None)
                     if facts:
                         metadata[DERIVED_FROM_META_KEY] = {"content": content}
                     canonical_store.records[position] = record.model_copy(
-                        update={"metadata": metadata}
+                        update={"content": words, "metadata": metadata}
                     )
                     unchecked.remove(record.id)
                     said_again = True

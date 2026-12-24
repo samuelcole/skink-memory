@@ -15,7 +15,7 @@ from typing import Any
 
 from skink_memory import omp_exchange as exchange
 from skink_memory.engine import forgotten
-from skink_memory.engine.keep import DERIVED_FROM_META_KEY
+from skink_memory.engine.keep import CHECKED_META_KEY, DERIVED_FROM_META_KEY
 from skink_memory.engine.same_thing import NEWS_ABOUT_META_KEY
 from skink_memory.engine.temporal import said_at
 from skink_memory.omp_runtime import _Store
@@ -144,4 +144,5 @@ def _drop_source(store: _Store, record) -> None:
 
 
 def _view(record) -> dict[str, Any]:
-    return {"id": record.id, "content": record.content, "provenance": record.metadata.get(PROVENANCE_META_KEY)}
+    view = {"id": record.id, "content": record.content, "provenance": record.metadata.get(PROVENANCE_META_KEY)}
+    return {**view, "checked": True} if CHECKED_META_KEY in record.metadata else view

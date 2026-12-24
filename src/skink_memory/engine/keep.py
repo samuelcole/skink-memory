@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from contextvars import ContextVar
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -24,8 +25,8 @@ DERIVED_FROM_META_KEY = "skink/derived_from"
 # On a memory from a message that a model looked for passwords in. One without
 # it, such as any from before this was done, is never for an online model.
 CHECKED_META_KEY = "skink/checked"
-# Only while a message is saved: the model is an online one. Never stored.
-CHECKED_ONLY_META_KEY = "skink/checked_only"
+# Set for one call: the model is an online one, so it's given only those.
+CHECKED_ONLY: ContextVar[bool] = ContextVar("checked_only", default=False)
 
 # A small model copies names from the examples, so the ones here are rare.
 KEEP_SYSTEM_PROMPT = (
@@ -77,12 +78,15 @@ class KeepVerdict(BaseModel):
     def cleaned(self, content: str) -> str:
         """The message as it may be stored: without the secrets. One that isn't
         in it as listed can't be cut out, so then only the facts are left."""
-        found = [_places(content, secret) for secret in self.secrets if _plain(secret)]
+        found = [_places(content, secret) for secret in self.secrets if secret.strip()]
         if not all(found):
             return " ".join(self.facts) or CUT
-        for start, end in sorted({place for places in found for place in places}, reverse=True):
-            content = content[:start] + CUT + content[end:]
-        return content
+        rest, done = "", 0
+        for start, end in sorted(place for places in found for place in places):
+            if start >= done:
+                rest += content[done:start] + CUT
+            done = max(done, end)
+        return rest + content[done:]
 
 
 class RulesVerdict(KeepVerdict):
@@ -159,6 +163,10 @@ def _places(text: str, secret: str, shortest_part: int = 1) -> list[tuple[int, i
     "4539-1488" for "4539 1488". It has to be a word of its own; if it's only
     ever part of one, that whole word counts, unless it's under `shortest_part`
     characters: "12" isn't in "128 Mill Street"."""
+    if not _plain(secret):
+        # Only signs, such as "!!@@": as it's written, or not at all.
+        sign, at = secret.strip(), text.find(secret.strip())
+        return [(at, at + len(sign))] if at >= 0 else []
     letters, secret = _letters(text), _plain(secret)
     plain = "".join(letter for letter, _ in letters)
     alone, inside = [], []
@@ -193,7 +201,7 @@ def _holds(fact: str, secrets: list[str], rest: str) -> bool:
     return any(
         _places(fact, secret, 4) or any(word in _plain(secret) for word in digits)
         for secret in secrets
-        if _plain(secret)
+        if secret.strip()
     )
 
 

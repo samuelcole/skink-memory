@@ -15,7 +15,7 @@ from skink_memory.engine.heams_api.api import BaseMemorySystem
 from skink_memory.engine.forgotten import FORGOTTEN_META_KEY, forgotten_messages
 from skink_memory.engine.design.retain.lifecycle import NOT_JUDGED
 from skink_memory.engine.heams_api.base import FAILED_TO_RETAIN
-from skink_memory.engine.keep import CHECKED_META_KEY, CHECKED_ONLY_META_KEY, DERIVED_FROM_META_KEY
+from skink_memory.engine.keep import CHECKED_META_KEY, CHECKED_ONLY, DERIVED_FROM_META_KEY
 
 from skink_memory.agent_maps import (
     MAX_BODY_CHARS,
@@ -93,7 +93,7 @@ TOOLS = [
         description="Delete memories matching a query.",
         inputSchema={
             "type": "object",
-            "properties": {"query": _bounded_string("query")},
+            "properties": {"query": _bounded_string("query"), "checked_only": _CHECKED_ONLY},
             "required": ["query"],
             "additionalProperties": False,
         },
@@ -249,13 +249,13 @@ def build_server(
     async def call_tool(name: str, arguments: dict[str, Any]):
         if client_model is not None:
             client_model.bind(server.request_context.session)
+        # Each call runs in a copy of this context, so it's set for this one alone.
+        CHECKED_ONLY.set(arguments.get("checked_only") is True)
         if name == "retain":
             provenance, reason = _retain_provenance(server)
             if reason is not None:
                 return _error(reason)
             metadata = {PROVENANCE_META_KEY: provenance}
-            if arguments.get("checked_only") is True:
-                metadata[CHECKED_ONLY_META_KEY] = True
             said = await write(lambda: memory.retain(content=arguments["content"], metadata=metadata))
             # The client may ask again, once its model can answer.
             if said == NOT_JUDGED:
@@ -309,16 +309,9 @@ def _retain_provenance(server: "mcp.server.lowlevel.Server") -> tuple[Any, str |
 def _handle_recall(memory: MilaMemMemorySystem, arguments: dict[str, Any]):
     top_k = arguments.get("top_k", RECALL_TOP_K_DEFAULT)
     with_source = arguments.get("with_source") is True
-    checked_only = arguments.get("checked_only") is True
     memories = []
-    # With some left out, the next best take their places.
-    ranked = len(memory._load_canonical_store().records) if checked_only else top_k
-    for rendered, score in memory.recall_scored(query=arguments["query"], top_k=max(ranked, top_k)):
+    for rendered, score in memory.recall_scored(query=arguments["query"], top_k=top_k):
         entry = _parse_rendered_entry(rendered, with_source=with_source)
-        if checked_only and "checked" not in entry:
-            continue
-        if len(memories) == top_k:
-            break
         if score is not None:
             entry["score"] = float(score)
         memories.append(entry)

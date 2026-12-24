@@ -101,12 +101,26 @@ def test_a_message_with_nothing_else_is_no_memory(told) -> None:
         ("The password is tangerine42, I'm Sam.", "tangerine", "The password is …, I'm Sam."),
         # The message doesn't have it: only the facts are left.
         ("My PIN is nine zero three one, I'm Sam.", "9031", "The user is Sam."),
+        # Only signs.
+        ("The password is !!@@##, I'm Sam.", "!!@@##", "The password is …, I'm Sam."),
     ],
 )
 def test_it_is_cut_out_however_it_is_written(told, message: str, listed: str, left: str) -> None:
     kept, disk = told(message, ["The user is Sam."], [listed])
     assert kept == ["The user is Sam."]
     assert left in disk and message not in disk
+
+
+@pytest.mark.parametrize(
+    ("message", "listed", "left"),
+    [
+        ("Card 4539 1488 6467 ok, thanks.", ["4539 1488 6467", "6467"], "Card … ok, thanks."),
+        ("Codes 4539 1488 6467 today.", ["4539 1488", "1488 6467"], "Codes … today."),
+        ("It's 9031, then 4417 and that's all.", ["4417", "9031"], "It's …, then … and that's all."),
+    ],
+)
+def test_ones_that_overlap_take_nothing_else(message: str, listed: list[str], left: str) -> None:
+    assert KeepVerdict(keep=True, secrets=listed).cleaned(message) == left
 
 
 @pytest.mark.parametrize(
@@ -256,19 +270,28 @@ async def test_a_memory_saved_before_this_never_reaches_an_online_model(tmp_path
         shown.clear()
         await session.call_tool("retain", {"content": again}, meta=_said(4))
         assert any("9031" in text for text in shown)
+        shown.clear()
+        # Deleting shows the model what it can pick from.
+        await session.call_tool("delete", {"query": "my bank PIN", "checked_only": True})
+        assert shown and not any("9031" in text for text in shown)
+        shown.clear()
+        await session.call_tool("delete", {"query": "my bank PIN"})
+        assert any("9031" in text for text in shown)
+        listed = (await session.call_tool("memory_list", {})).structuredContent["memories"]
+        assert {m["content"] for m in listed if "checked" not in m} == {old}
     assert "checked_only" not in "".join(path.read_text() for path in tmp_path.rglob("*.json"))
 
 
 async def test_typing_it_again_checks_it_and_drops_its_old_message(tmp_path) -> None:
     fact = "The user's bank is Harbour."
-    answer = _asks({"say 1": [fact], "again": [fact]}, [])
+    answer = _asks({"say 1": [fact], "again": [fact.upper()]}, [])
     async with mcp_client(backend="milamem", storage=tmp_path, llm="client", sampling_callback=answer) as session:
         await session.call_tool("retain", {"content": "say 1"}, meta=_said(1))
     _older(tmp_path, fact)
     async with mcp_client(backend="milamem", storage=tmp_path, llm="client", sampling_callback=answer) as session:
         await session.call_tool("retain", {"content": "again"}, meta=_said(2))
         found = await session.call_tool("recall", {"query": "my bank", "checked_only": True, "with_source": True})
-    assert [(m["content"], m["source"]) for m in found.structuredContent["memories"]] == [(fact, "again")]
+    assert [(m["content"], m["source"]) for m in found.structuredContent["memories"]] == [(fact.upper(), "again")]
 
 
 async def test_an_edited_memory_is_unchecked(tmp_path) -> None:

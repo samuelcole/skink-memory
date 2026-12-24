@@ -6,6 +6,7 @@ from typing import Any, cast
 from skink_memory.engine.heams_api.api import MemoryEntry
 
 from ...forgotten import is_marked
+from ...keep import CHECKED_META_KEY, CHECKED_ONLY
 from ..storage_type import CanonicalMemoryRecord
 from .config import DeleteStrategyConfig, PlanningMode, SelectionMode
 from .models import (
@@ -38,6 +39,8 @@ def build_active_delete_candidates(
         for record in records
         # Skink: a forgotten one stays for recall, and isn't offered again.
         if record.status == "active" and not is_marked(record)
+        # Skink: and an online model picks only from these.
+        and (not CHECKED_ONLY.get() or CHECKED_META_KEY in record.metadata)
     ]
 
 
