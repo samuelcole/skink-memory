@@ -13,7 +13,12 @@ import mcp.server.stdio
 import mcp.types as types
 from skink_memory.engine.heams_api.api import BaseMemorySystem
 from skink_memory.engine.forgotten import FORGOTTEN_META_KEY, forgotten_messages
-from skink_memory.engine.design.retain.lifecycle import NOT_JUDGED, NOT_JUDGED_BUT_FORGOT, TOO_LATE
+from skink_memory.engine.design.retain.lifecycle import (
+    NOT_JUDGED,
+    NOT_JUDGED_BUT_FORGOT,
+    SAYS_NOTHING,
+    TOO_LATE,
+)
 from skink_memory.engine.heams_api.base import FAILED_TO_RETAIN
 from skink_memory.engine.keep import (
     CHECKED_META_KEY,
@@ -279,6 +284,8 @@ def build_server(
                 return {"stored": False, "reason": NOT_JUDGED}
             if said == NOT_JUDGED_BUT_FORGOT:
                 return {"stored": False, "reason": said, "forgot": True}
+            if said == SAYS_NOTHING:
+                return {"stored": True, "kept": False}
             if said == TOO_LATE:
                 return {"stored": False, "reason": TOO_LATE}
             if said.startswith(FAILED_TO_RETAIN):

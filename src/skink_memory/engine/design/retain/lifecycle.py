@@ -61,6 +61,7 @@ class RetainOutcome:
 NOT_JUDGED = "Not judged yet: no model answered."
 # The same, but whoever it names has been forgotten.
 NOT_JUDGED_BUT_FORGOT = NOT_JUDGED + " Whoever it names is forgotten."
+SAYS_NOTHING = "Says nothing about the user; kept in the raw store only."
 TOO_LATE = "Too late: something newer was said or changed."
 
 
@@ -134,11 +135,21 @@ def _news_metadata(
     return {**metadata, same_thing.NEWS_ABOUT_META_KEY: ids}
 
 
+def _same_message(one: CanonicalMemoryRecord, other: CanonicalMemoryRecord) -> bool:
+    if one.sequence == other.sequence:
+        return True
+    said = [record.metadata.get("skink/provenance") or {} for record in (one, other)]
+    return bool(said[0].get("chat_id")) and all(
+        said[0].get(key) == said[1].get(key) for key in ("source", "chat_id", "at")
+    )
+
+
 def _not_since(
     canonical_store: CanonicalMemoryStoreState, about: set[str], request: CanonicalMemoryRecord
 ) -> set[str]:
     """`about`, for a late request without what the user said or took back
-    since they typed it."""
+    since they typed it, or said in that very message: it may have been saved
+    already, and what a message states isn't what it asks to forget."""
     if not LATE.get():
         return about
     asked = said_at(request.metadata)
@@ -146,6 +157,7 @@ def _not_since(
         record.id
         for record in canonical_store.records
         if record.id in about
+        and not _same_message(record, request)
         and max(said_at(record.metadata), forgotten.restored_at(record)) <= asked
     }
 
@@ -276,6 +288,7 @@ class RetainLifecycle:
                 )
             judged = judged.model_copy(update={"facts": named})
             content = " ".join(named)
+        typed_words = content
         if LATE.get():
             asked = [
                 fact
@@ -331,7 +344,7 @@ class RetainLifecycle:
             else CandidateResult(records=[], top_score=None)
             for memory, request in zip(memories, requests)
         ]
-        like_typed = _like_typed(runtime, content, candidate_results) if typed else set()
+        like_typed = _like_typed(runtime, typed_words, candidate_results) if typed else set()
         if dedup_enabled:
             runtime._save_embedding_cache()
 
@@ -379,7 +392,7 @@ class RetainLifecycle:
             )
 
         if judged is not None and not judged.keep:
-            return raw_only("Says nothing about the user; kept in the raw store only.")
+            return raw_only(SAYS_NOTHING)
 
         # Skink: repeating what a page or a conversation said makes it the user's.
         known = (

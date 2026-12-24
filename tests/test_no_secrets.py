@@ -15,7 +15,7 @@ import pytest
 from conftest import mcp_client
 from test_sampling import _asks_whether_to_keep
 from skink_memory.engine import keep, recall_strategies
-from skink_memory.engine.design.retain.lifecycle import NOT_JUDGED, NOT_JUDGED_BUT_FORGOT
+from skink_memory.engine.design.retain.lifecycle import NOT_JUDGED, NOT_JUDGED_BUT_FORGOT, TOO_LATE
 from skink_memory.engine.keep import KeepJudgeConfig, KeepVerdict
 from skink_memory.engine.milamem import MilaMemConfig, MilaMemMemorySystem
 
@@ -363,3 +363,44 @@ async def test_an_edited_memory_is_unchecked_without_an_answer(tmp_path) -> None
         await session.call_tool("memory_edit", {"id": listed[0]["id"], "content": "My PIN is 9031."}, meta=_said(2))
         found = await session.call_tool("recall", {"query": "my PIN", "checked_only": True})
     assert found.structuredContent["memories"] == []
+
+
+async def test_what_the_service_answers_about_a_late_message(tmp_path) -> None:
+    """The app sends `late`, and goes by these answers (SKK-577)."""
+    party, since = "Karl runs a bakery.", "Karl is the user's new neighbor."
+    forget = f"{ASKED}Karl."
+    facts = {"Karl has a bakery": [party], "Karl moved in": [since], "Forget Karl": [forget]}
+    shown: list[str] = []
+    judge, silent = _asks(facts, shown), False
+
+    async def answer(context, params):
+        if silent:
+            return types.ErrorData(code=-32603, message="no model")
+        if "How are you?" in str(params.messages):
+            reply = json.dumps({"keep": False, "facts": [], "secrets": [], "reason": "small talk"})
+            return types.CreateMessageResult(role="assistant", content=types.TextContent(type="text", text=reply), model="test")
+        return await judge(context, params)
+
+    async with mcp_client(backend="milamem", storage=tmp_path, llm="client", sampling_callback=answer) as session:
+        [retain] = [tool for tool in (await session.list_tools()).tools if tool.name == "retain"]
+        assert retain.inputSchema["properties"]["late"]["type"] == "boolean"
+
+        async def said(day: int, content: str, **more) -> dict:
+            return (await session.call_tool("retain", {"content": content, **more}, meta=_said(day))).structuredContent
+
+        async def listed() -> set[str]:
+            found = (await session.call_tool("memory_list", {})).structuredContent["memories"]
+            return {memory["content"] for memory in found}
+
+        assert await said(1, "Karl has a bakery") == {"stored": True}
+        assert await said(2, "How are you?") == {"stored": True, "kept": False}
+        assert await said(4, "Karl moved in") == {"stored": True}
+        assert await said(3, "Karl has a bakery", late=True) == {"stored": False, "reason": TOO_LATE}
+        shown.clear()
+        assert await said(3, "Forget Karl", late=True) == {"stored": True}
+        assert since not in "".join(shown), "the model isn't shown what's newer"
+        assert await listed() == {since}
+        silent = True
+        assert await said(5, "Forget Karl.") == {"stored": False, "reason": NOT_JUDGED_BUT_FORGOT, "forgot": True}
+        assert await said(6, "I like rye.") == {"stored": False, "reason": NOT_JUDGED}
+        assert await listed() == set()

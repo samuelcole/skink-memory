@@ -153,7 +153,7 @@ def late(memory: Memory, monkeypatch: pytest.MonkeyPatch):
     """Says a message typed on that day, after what was typed since. `facts`
     are what the model wrote from it; None when no model answered."""
 
-    def say(day: int, message: str, facts: list[str] | None) -> str:
+    def say(day: int, message: str, facts: list[str] | None, is_late: bool = True) -> str:
         verdict = (
             RulesVerdict(keep=True, facts=[message], unjudged=True)
             if facts is None
@@ -161,9 +161,9 @@ def late(memory: Memory, monkeypatch: pytest.MonkeyPatch):
         )
         monkeypatch.setattr(retain_lifecycle, "judge_keep", lambda content, config: verdict)
         memory.engine._retain_lifecycle.keep_judge = KeepJudgeConfig(enabled=True)
-        token = LATE.set(True)
+        token = LATE.set(is_late)
         try:
-            provenance = {"source": "user_turn", "at": f"2026-11-{day:02d}T00:00:00Z"}
+            provenance = {"source": "user_turn", "chat_id": "late", "at": f"2026-11-{day:02d}T00:00:00Z"}
             return memory.engine.retain(message, metadata={"skink/provenance": provenance})
         finally:
             LATE.reset(token)
@@ -213,3 +213,41 @@ def test_a_late_request_leaves_what_was_restored_since(memory: Memory, late) -> 
     memory.engine._retain_lifecycle.keep_judge = KeepJudgeConfig(enabled=False)
     memory.say(FORGET_JULIE)
     assert memory.recalled()[PARTY] is True
+
+
+def test_a_late_request_leaves_what_its_own_message_said(memory: Memory, late) -> None:
+    """Stopped too late: all of it was saved, and it's sent again as late."""
+    new_job = "The user's new job is at a museum."
+    memory.about[FORGET_JOB] = {JOB, new_job}
+    memory.say(JOB)
+    message = "Forget my job search. I work at a museum now."
+    facts = [FORGET_JOB, new_job]
+    late(2, message, facts, is_late=False)
+    assert memory.recalled() == {JOB: True, FORGET_JOB: False, new_job: False}
+    late(2, message, facts)
+    assert memory.recalled() == {JOB: True, FORGET_JOB: False, new_job: False}
+
+
+def test_a_late_request_shows_the_model_no_more_than_usual(
+    memory: Memory, late, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What resembles only the words that all requests share isn't shown, nor
+    is anything newer."""
+    compared, shown = [], []
+    usual = memory.engine._likeness
+    monkeypatch.setattr(
+        type(memory.engine), "_likeness", lambda self, texts, records: compared.append(texts) or usual(texts, records)
+    )
+    monkeypatch.setattr(same_thing, "judge_same_thing", lambda model, new, earlier: shown.append(earlier) or [])
+    memory.say(JOB, SISTER, BANK)
+    compared.clear(), shown.clear()
+    late(2, "Forget my job search.", [FORGET_JOB])
+    assert FORGET_JOB not in [text for texts in compared for text in texts]
+    assert shown == [[JOB, SISTER]]
+
+
+def test_a_newer_request_sent_late_reaches_what_was_said_between(memory: Memory, late) -> None:
+    """The same request as before, asked again: its newer time counts."""
+    memory.say(JOB, FORGET_JOB, BANK)
+    late(4, FORGET_JOB, [FORGET_JOB])
+    assert memory.recalled() == {JOB: True, BANK: True, FORGET_JOB: False}
