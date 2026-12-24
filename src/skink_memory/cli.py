@@ -47,10 +47,12 @@ def run_serve(argv: list[str]) -> None:
         parser.error("--surface omp requires --backend milamem")
     if args.surface == "omp" and args.llm != NONE_LLM:
         parser.error("--surface omp takes --llm none: --llm client needs the heams surface's MCP session")
+    memory = build_memory_system(
+        args.backend, storage_dir=args.storage, llm=args.llm, embedding=args.embedding
+    )
+    # Not while the embedding model loads, which can take a minute: a server
+    # whose app is gone notices only after that, and the next would wait for it.
     with only_writer(args.storage):
-        memory = build_memory_system(
-            args.backend, storage_dir=args.storage, llm=args.llm, embedding=args.embedding
-        )
         if args.surface == "omp":
             asyncio.run(serve_omp_stdio(OmpRuntime(args.storage, memory)))
             return
@@ -67,7 +69,10 @@ def _export_parser() -> argparse.ArgumentParser:
 
 
 def run_export(argv: list[str]) -> None:
-    args = _export_parser().parse_args(argv)
+    parser = _export_parser()
+    args = parser.parse_args(argv)
+    if not args.storage.is_dir():
+        parser.error(f"there is no memory storage at {args.storage}")
     with only_writer(args.storage):
         export = export_bundle(args.storage)
     if args.bundle is not None:

@@ -5,10 +5,13 @@ from __future__ import annotations
 import errno
 import os
 import subprocess
+import sys
+import time
 
 import pytest
 from conftest import SERVER_COMMAND, mcp_client
 
+from skink_memory import cli
 from skink_memory.one_writer import StorageInUse, only_writer
 
 
@@ -76,3 +79,55 @@ def test_a_server_that_was_killed_leaves_nothing_behind(tmp_path):
     held.wait()
     with only_writer(tmp_path, wait=2):
         pass
+
+
+def test_a_server_still_loading_its_model_holds_nothing(tmp_path, monkeypatch):
+    def load(*_, **__):
+        with only_writer(tmp_path, wait=0):  # as another server would
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "build_memory_system", load)
+    with pytest.raises(KeyboardInterrupt):
+        cli.main(["--storage", str(tmp_path), "--llm", "none"])
+
+
+def test_an_export_from_a_folder_that_is_not_there(tmp_path, capsys):
+    missing = tmp_path / "missing"
+    with pytest.raises(SystemExit) as refused:
+        cli.main(["export", "--storage", str(missing)])
+    assert refused.value.code == 2 and "no memory storage" in capsys.readouterr().err
+    assert not missing.exists()
+
+
+# Starts a server, saves something, and never says what its model thinks of it.
+APP = """
+import json, subprocess, sys, time
+server = subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+def send(**message):
+    server.stdin.write(json.dumps({"jsonrpc": "2.0", **message}) + "\\n")
+    server.stdin.flush()
+send(id=1, method="initialize", params={"protocolVersion": "2025-06-18", "capabilities": {"sampling": {}},
+                                        "clientInfo": {"name": "app", "version": "1"}})
+server.stdout.readline()
+send(method="notifications/initialized")
+provenance = {"source": "user_turn", "chat_id": "a", "at": "2026-01-01T00:00:00Z", "site": None, "fragment": None}
+send(id=2, method="tools/call", params={"name": "retain", "arguments": {"content": "I have a cat."},
+                                        "_meta": {"skink/provenance": provenance}})
+while "sampling/createMessage" not in server.stdout.readline():
+    pass
+print("judging", flush=True)
+time.sleep(600)
+"""
+
+
+def test_an_app_killed_during_a_save_does_not_keep_the_next_one_waiting(tmp_path):
+    command = [SERVER_COMMAND, "--storage", str(tmp_path), "--llm", "client"]
+    with subprocess.Popen([sys.executable, "-c", APP, *command], stdout=subprocess.PIPE, text=True) as app:
+        assert app.stdout.readline() == "judging\n"
+        with pytest.raises(StorageInUse), only_writer(tmp_path, wait=0):
+            pass
+        app.kill()
+        began = time.monotonic()
+        with only_writer(tmp_path, wait=120):
+            took = time.monotonic() - began
+    assert took < 5
