@@ -21,6 +21,11 @@ TYPED_BY_USER = "user_turn"
 CUT = "…"
 # On a memory the model wrote from a message: the message, as the user typed it.
 DERIVED_FROM_META_KEY = "skink/derived_from"
+# On a memory from a message that a model looked for passwords in. One without
+# it, such as any from before this was done, is never for an online model.
+CHECKED_META_KEY = "skink/checked"
+# Only while a message is saved: the model is an online one. Never stored.
+CHECKED_ONLY_META_KEY = "skink/checked_only"
 
 # A small model copies names from the examples, so the ones here are rare.
 KEEP_SYSTEM_PROMPT = (

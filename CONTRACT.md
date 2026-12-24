@@ -61,14 +61,15 @@ Every `retain` call must carry provenance in the request's `_meta`, set by the t
 
 | Tool | Arguments | Result (`structuredContent`) |
 | --- | --- | --- |
-| `retain` | `content`: string, 1–4000 chars | `{ "stored": boolean, "reason"?: string }` |
-| `recall` | `query`: string, 1–1000 chars; `top_k`: integer 1–10, default 5; `with_source`: boolean, default false | `{ "memories": [{ "content": string, "provenance": <as above>, "score"?: number, "source"?: string, "forgotten"?: true }] }` |
+| `retain` | `content`: string, 1–4000 chars; `checked_only`: boolean, default false | `{ "stored": boolean, "reason"?: string }` |
+| `recall` | `query`: string, 1–1000 chars; `top_k`: integer 1–10, default 5; `with_source`: boolean, default false; `checked_only`: boolean, default false | `{ "memories": [{ "content": string, "provenance": <as above>, "score"?: number, "source"?: string, "forgotten"?: true, "checked"?: true }] }` |
 | `delete` | `query`: string, 1–1000 chars | `{ "result": string }` |
 | `consolidate` | none | `{ "result": string }` |
 | `map_get`, `map_put`, `map_delete`, `map_list`, `site_tool_get`, `site_tool_put`, `site_tool_delete` | see [Agent maps](#agent-maps) | |
 | `memory_list`, `memory_edit`, `memory_forget`, `memory_restore` | see [The person's list](#the-persons-list) | |
 
 - `source` is the message a memory was written from, as the user typed it. It's returned only with `with_source: true`, and only for a memory written from a message. The app asks for it only for the agent's own recall, never for turn memory.
+- `checked` is on a memory from a message that a model looked for passwords in (above). A memory without it may hold one: any saved before this was done, one the user edited, an imported one, and what a page or a conversation said. **An app must send `checked_only: true` whenever an online model is given the answer or judges a `retain`.** `recall` then leaves those out and fills their places with the next best, and `retain` compares the new memory with none of them. The model on this computer can have them. Typing such a memory again, in the same words, checks it.
 - `forgotten` is on a memory the user asked Skink to forget. Recall still returns it, so the app must tell the model it's forgotten and not to be brought up.
 - When a message the user typed asks to forget something, `retain` marks the earlier memories the request is about: those the model picks and, for one person or thing asked for by name, all that name it. For two at once ("Karl and Devon") it's only what the model picks, and nothing without one. The request is a memory too, without the mark. Typing a marked memory again in its own words, or the message it was written from, takes the mark off. In other words, it's saved as a new memory, without the mark, and the old one keeps its mark.
 - `score` is how relevant the memory is to the query, as the server measures it; skink-memory sends the cosine similarity of their embeddings. A memory that leads an older one (below) carries the older one's score when that's higher, so the floor doesn't drop it. Turn memory leaves out a memory scoring under its floor, so a server whose scores run on another scale should leave `score` out, and its memories are then never filtered.

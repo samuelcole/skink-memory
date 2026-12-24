@@ -6,6 +6,8 @@ from typing import Any, Literal, NamedTuple, Protocol
 from ... import consolidation, forgotten, same_thing
 from ...keep import (
     ASKED_TO_FORGET,
+    CHECKED_META_KEY,
+    CHECKED_ONLY_META_KEY,
     CUT,
     DERIVED_FROM_META_KEY,
     KeepJudgeConfig,
@@ -220,6 +222,8 @@ class RetainLifecycle:
         content: str,
         metadata: dict[str, Any],
     ) -> RetainOutcome:
+        checked_only = metadata.get(CHECKED_ONLY_META_KEY) is True
+        metadata = {k: v for k, v in metadata.items() if k != CHECKED_ONLY_META_KEY}
         judged = (
             judge_keep(content, self.keep_judge)
             if self.keep_judge.enabled and typed_by_user(metadata)
@@ -346,6 +350,12 @@ class RetainLifecycle:
             record.id for record in known if any(runtime._is_duplicate(m, [record]) for m in memories)
         }
         model_answers = not isinstance(judged, RulesVerdict)
+        checked = judged is not None and model_answers
+        unchecked = {
+            record.id
+            for record in canonical_store.records
+            if CHECKED_META_KEY not in record.metadata
+        }
 
         def shown_with(index: int) -> set[str]:
             """Skink: ids of all that a model may be shown to compare with
@@ -361,7 +371,7 @@ class RetainLifecycle:
                 likeness = runtime._likeness([memories[index].removeprefix(ASKED_TO_FORGET)], alike)
                 if max(likeness) >= same_thing.NAMED_FLOOR:
                     shown.add(alike[likeness.index(max(likeness))].id)
-            return shown
+            return shown - unchecked if checked_only else shown
 
         def ask_about(
             index: int, shown: set[str], superseded_ids: list[str]
@@ -377,6 +387,19 @@ class RetainLifecycle:
 
         # Skink: said again, a memory is the newest thing the user said.
         said_again = False
+        if checked:
+            # And it has been checked now. Its old message hasn't.
+            for position, record in enumerate(canonical_store.records):
+                if record.id in repeated_ids & unchecked and record.content in memories:
+                    metadata = {**record.metadata, CHECKED_META_KEY: True}
+                    metadata.pop(DERIVED_FROM_META_KEY, None)
+                    if facts:
+                        metadata[DERIVED_FROM_META_KEY] = {"content": content}
+                    canonical_store.records[position] = record.model_copy(
+                        update={"metadata": metadata}
+                    )
+                    unchecked.remove(record.id)
+                    said_again = True
         if typed_by_user(raw_record.metadata):
             # And no longer forgotten, whoever said it first.
             again = [
@@ -446,6 +469,9 @@ class RetainLifecycle:
                         },
                     }
                 )
+            if checked:
+                metadata = {**canonical_record.metadata, CHECKED_META_KEY: True}
+                canonical_record = canonical_record.model_copy(update={"metadata": metadata})
             canonical_store.records.append(canonical_record)
 
             shown = shown_with(index)

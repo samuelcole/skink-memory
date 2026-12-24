@@ -9,8 +9,11 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import mcp.types as types
 import pytest
 
+from conftest import mcp_client
+from test_sampling import _asks_whether_to_keep
 from skink_memory.engine import keep, recall_strategies
 from skink_memory.engine.design.retain.lifecycle import NOT_JUDGED
 from skink_memory.engine.keep import KeepJudgeConfig, KeepVerdict
@@ -194,3 +197,85 @@ def test_without_an_answer_someone_is_still_forgotten(silent) -> None:
     assert said == NOT_JUDGED
     assert f"{ASKED}Karl." in disk and "skink/forgotten" in disk
     assert "sunflower" not in disk
+
+
+def _older(tmp_path, content: str) -> None:
+    """As an earlier version saved it: nothing says that it was checked."""
+    path = tmp_path / "canonical.json"
+    store = json.loads(path.read_text())
+    for record in store["records"]:
+        if record["content"] == content:
+            record["metadata"].pop("skink/checked")
+            record["metadata"]["skink/derived_from"] = {"content": f"{content} The PIN is 9031."}
+    path.write_text(json.dumps(store))
+
+
+def _asks(facts: dict[str, list[str]], shown: list[str]):
+    async def answer(context, params):
+        text = "".join(m.content.text for m in params.messages)
+        if _asks_whether_to_keep(params.systemPrompt):
+            said = next(message for message in facts if message in text)
+            reply = {"keep": True, "facts": facts[said], "secrets": [], "reason": "a fact"}
+        else:
+            shown.append(text)
+            reply = {"relationship": "unrelated", "canonical_id": None, "same_thing": [], "reason": "no"}
+        return types.CreateMessageResult(
+            role="assistant", content=types.TextContent(type="text", text=json.dumps(reply)), model="test"
+        )
+
+    return answer
+
+
+def _said(at: int) -> dict:
+    return {"skink/provenance": {"source": "user_turn", "chat_id": "chat-1", "at": f"2026-12-0{at}T10:00:00+00:00", "site": None, "fragment": None}}
+
+
+async def test_a_memory_saved_before_this_never_reaches_an_online_model(tmp_path) -> None:
+    old, new = "The user's bank PIN is 9031.", "The user's bank is Harbour."
+    near, again = "The user's bank PIN is new.", "The user's bank PIN is old."
+    facts = {content: [content] for content in (old, new, near, again)}
+    shown: list[str] = []
+    answer = _asks(facts, shown)
+    async with mcp_client(backend="milamem", storage=tmp_path, llm="client", sampling_callback=answer) as session:
+        for day, content in enumerate((old, new), 1):
+            await session.call_tool("retain", {"content": content}, meta=_said(day))
+    _older(tmp_path, old)
+    shown.clear()
+
+    async with mcp_client(backend="milamem", storage=tmp_path, llm="client", sampling_callback=answer) as session:
+
+        async def recalled(**asked) -> list[str]:
+            found = await session.call_tool("recall", {"query": "What's my bank PIN?", **asked})
+            return [memory["content"] for memory in found.structuredContent["memories"]]
+
+        # The one on this computer still has it; the next best takes its place.
+        assert (await recalled(top_k=1)) == [old]
+        assert (await recalled(top_k=1, checked_only=True)) == [new]
+        await session.call_tool("retain", {"content": near, "checked_only": True}, meta=_said(3))
+        assert shown and not any("9031" in text for text in shown)
+        shown.clear()
+        await session.call_tool("retain", {"content": again}, meta=_said(4))
+        assert any("9031" in text for text in shown)
+    assert "checked_only" not in "".join(path.read_text() for path in tmp_path.rglob("*.json"))
+
+
+async def test_typing_it_again_checks_it_and_drops_its_old_message(tmp_path) -> None:
+    fact = "The user's bank is Harbour."
+    answer = _asks({"say 1": [fact], "again": [fact]}, [])
+    async with mcp_client(backend="milamem", storage=tmp_path, llm="client", sampling_callback=answer) as session:
+        await session.call_tool("retain", {"content": "say 1"}, meta=_said(1))
+    _older(tmp_path, fact)
+    async with mcp_client(backend="milamem", storage=tmp_path, llm="client", sampling_callback=answer) as session:
+        await session.call_tool("retain", {"content": "again"}, meta=_said(2))
+        found = await session.call_tool("recall", {"query": "my bank", "checked_only": True, "with_source": True})
+    assert [(m["content"], m["source"]) for m in found.structuredContent["memories"]] == [(fact, "again")]
+
+
+async def test_an_edited_memory_is_unchecked(tmp_path) -> None:
+    answer = _asks({"say 1": ["The user's bank is Harbour."]}, [])
+    async with mcp_client(backend="milamem", storage=tmp_path, llm="client", sampling_callback=answer) as session:
+        await session.call_tool("retain", {"content": "say 1"}, meta=_said(1))
+        listed = (await session.call_tool("memory_list", {})).structuredContent["memories"]
+        await session.call_tool("memory_edit", {"id": listed[0]["id"], "content": "My PIN is 9031."}, meta=_said(2))
+        found = await session.call_tool("recall", {"query": "my PIN", "checked_only": True})
+    assert found.structuredContent["memories"] == []

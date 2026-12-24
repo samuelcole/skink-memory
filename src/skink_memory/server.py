@@ -15,7 +15,7 @@ from skink_memory.engine.heams_api.api import BaseMemorySystem
 from skink_memory.engine.forgotten import FORGOTTEN_META_KEY, forgotten_messages
 from skink_memory.engine.design.retain.lifecycle import NOT_JUDGED
 from skink_memory.engine.heams_api.base import FAILED_TO_RETAIN
-from skink_memory.engine.keep import DERIVED_FROM_META_KEY
+from skink_memory.engine.keep import CHECKED_META_KEY, CHECKED_ONLY_META_KEY, DERIVED_FROM_META_KEY
 
 from skink_memory.agent_maps import (
     MAX_BODY_CHARS,
@@ -52,13 +52,19 @@ def _bounded_string(field: str) -> dict[str, Any]:
     return {"type": "string", "minLength": minimum, "maxLength": maximum}
 
 
+_CHECKED_ONLY = {
+    "type": "boolean",
+    "description": "Leave out memories that no model has looked for passwords in. "
+    "For every online model.",
+}
+
 TOOLS = [
     types.Tool(
         name="retain",
         description="Save a memory, carrying the caller's provenance.",
         inputSchema={
             "type": "object",
-            "properties": {"content": _bounded_string("content")},
+            "properties": {"content": _bounded_string("content"), "checked_only": _CHECKED_ONLY},
             "required": ["content"],
             "additionalProperties": False,
         },
@@ -76,6 +82,7 @@ TOOLS = [
                     "description": "Also return, with each memory written from a "
                     "message, that message as the user typed it.",
                 },
+                "checked_only": _CHECKED_ONLY,
             },
             "required": ["query"],
             "additionalProperties": False,
@@ -192,6 +199,8 @@ def _parse_rendered_entry(rendered: str, *, with_source: bool = False) -> dict[s
         entry["source"] = derived_from["content"]
     if FORGOTTEN_META_KEY in metadata:
         entry["forgotten"] = True
+    if CHECKED_META_KEY in metadata:
+        entry["checked"] = True
     return entry
 
 
@@ -245,6 +254,8 @@ def build_server(
             if reason is not None:
                 return _error(reason)
             metadata = {PROVENANCE_META_KEY: provenance}
+            if arguments.get("checked_only") is True:
+                metadata[CHECKED_ONLY_META_KEY] = True
             said = await write(lambda: memory.retain(content=arguments["content"], metadata=metadata))
             # The client may ask again, once its model can answer.
             if said == NOT_JUDGED:
@@ -298,9 +309,16 @@ def _retain_provenance(server: "mcp.server.lowlevel.Server") -> tuple[Any, str |
 def _handle_recall(memory: MilaMemMemorySystem, arguments: dict[str, Any]):
     top_k = arguments.get("top_k", RECALL_TOP_K_DEFAULT)
     with_source = arguments.get("with_source") is True
+    checked_only = arguments.get("checked_only") is True
     memories = []
-    for rendered, score in memory.recall_scored(query=arguments["query"], top_k=top_k):
+    # With some left out, the next best take their places.
+    ranked = len(memory._load_canonical_store().records) if checked_only else top_k
+    for rendered, score in memory.recall_scored(query=arguments["query"], top_k=max(ranked, top_k)):
         entry = _parse_rendered_entry(rendered, with_source=with_source)
+        if checked_only and "checked" not in entry:
+            continue
+        if len(memories) == top_k:
+            break
         if score is not None:
             entry["score"] = float(score)
         memories.append(entry)
