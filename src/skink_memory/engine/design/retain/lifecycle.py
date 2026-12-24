@@ -354,7 +354,12 @@ class RetainLifecycle:
                 record.id
                 for record in canonical_store.records
                 if forgotten.is_marked(record)
-                and any(runtime._is_duplicate(memory, [record]) for memory in memories)
+                and (
+                    any(runtime._is_duplicate(memory, [record]) for memory in memories)
+                    # The same message, which the model may write up differently.
+                    or not any(requests)
+                    and (record.metadata.get(DERIVED_FROM_META_KEY) or {}).get("content") == content
+                )
             ]
             said_again = bool(forgotten.clear(canonical_store, again))
             for position, record in enumerate(canonical_store.records):

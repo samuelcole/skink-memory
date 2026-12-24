@@ -13,7 +13,9 @@ import pytest
 
 from skink_memory.engine import consolidation, recall_strategies, same_thing
 from skink_memory.engine.consolidation import ConsolidationVerdict
+from skink_memory.engine.design.retain import lifecycle as retain_lifecycle
 from skink_memory.engine.forgotten import FORGOTTEN_META_KEY
+from skink_memory.engine.keep import KeepJudgeConfig, KeepVerdict
 from skink_memory.engine.milamem import MilaMemConfig, MilaMemMemorySystem
 
 PARTY = "Julie is going to Tom's party."
@@ -94,6 +96,25 @@ def test_someone_named_is_marked_without_a_model(
 def test_saying_it_again_clears_the_mark(memory: Memory) -> None:
     memory.say(JOB, BANK, FORGET_JOB, JOB)
     assert memory.recalled() == {JOB: False, BANK: True, FORGET_JOB: False}
+
+
+def test_typing_the_same_message_again_clears_the_mark(
+    memory: Memory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Also when the model writes it up in other words this time."""
+    told, both = "Julie's off to Tom's do", "forget Julie, she's off to Tom's do"
+    later = "Julie will be at Tom's party."
+    facts = {told: iter([[PARTY], [later]]), both: iter([[FORGET_JULIE]])}
+    monkeypatch.setattr(
+        retain_lifecycle,
+        "judge_keep",
+        lambda content, config: KeepVerdict(keep=True, facts=next(facts[content])),
+    )
+    memory.engine._retain_lifecycle.keep_judge = KeepJudgeConfig(enabled=True)
+    memory.say(told, both)
+    assert memory.recalled() == {PARTY: True, FORGET_JULIE: False}
+    memory.say(told)
+    assert memory.recalled() == {PARTY: False, FORGET_JULIE: False, later: False}
 
 
 def test_a_page_saying_it_again_does_not(memory: Memory) -> None:
