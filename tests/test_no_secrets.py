@@ -294,7 +294,48 @@ async def test_typing_it_again_checks_it_and_drops_its_old_message(tmp_path) -> 
     assert [(m["content"], m["source"]) for m in found.structuredContent["memories"]] == [(fact.upper(), "again")]
 
 
-async def test_an_edited_memory_is_unchecked(tmp_path) -> None:
+async def test_the_new_words_of_a_memory_are_looked_at(tmp_path) -> None:
+    bank, home = "The user's bank is Harbour.", "The user lives in Leeds."
+    judged: list[str] = []
+
+    async def answer(context, params):
+        text = "".join(m.content.text for m in params.messages)
+        if not _asks_whether_to_keep(params.systemPrompt):
+            reply = {"relationship": "unrelated", "canonical_id": None, "same_thing": [], "reason": "no"}
+        else:
+            judged.append(text)
+            said = text.removeprefix("Message:\n")
+            reply = {"keep": True, "facts": [said], "secrets": ["9031"] if "9031" in said else [], "reason": "a fact"}
+        return types.CreateMessageResult(
+            role="assistant", content=types.TextContent(type="text", text=json.dumps(reply)), model="test"
+        )
+
+    async with mcp_client(backend="milamem", storage=tmp_path, llm="client", sampling_callback=answer) as session:
+        for day, content in enumerate((bank, home), 1):
+            await session.call_tool("retain", {"content": content}, meta=_said(day))
+    _older(tmp_path, home)
+    async with mcp_client(backend="milamem", storage=tmp_path, llm="client", sampling_callback=answer) as session:
+        listed = (await session.call_tool("memory_list", {})).structuredContent["memories"]
+        ids = {memory["content"]: memory["id"] for memory in listed}
+
+        async def reworded(old: str, new: str, **asked) -> bool:
+            judged.clear()
+            edited = await session.call_tool("memory_edit", {"id": ids[old], "content": new, **asked}, meta=_said(3))
+            memory = edited.structuredContent["memory"]
+            assert memory["content"] == new, "it's saved as written"
+            ids[new] = memory["id"]
+            return memory.get("checked", False)
+
+        assert await reworded(bank, "My bank is Quay.", checked_only=True) and len(judged) == 1
+        assert not await reworded("My bank is Quay.", "My bank PIN is 9031.", checked_only=True)
+        # The old words, which nobody has looked at, may still be in the new ones.
+        assert not await reworded(home, "The user lives in York.", checked_only=True)
+        assert judged == []
+        # The one on this computer may look at anything.
+        assert await reworded("The user lives in York.", "The user lives in Hull.") and len(judged) == 1
+
+
+async def test_an_edited_memory_is_unchecked_without_an_answer(tmp_path) -> None:
     answer = _asks({"say 1": ["The user's bank is Harbour."]}, [])
     async with mcp_client(backend="milamem", storage=tmp_path, llm="client", sampling_callback=answer) as session:
         await session.call_tool("retain", {"content": "say 1"}, meta=_said(1))

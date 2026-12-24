@@ -143,6 +143,12 @@ def judge_keep(content: str, config: KeepJudgeConfig) -> KeepVerdict:
     return verdict.model_copy(update={"keep": True, "facts": _distinct([*facts, *requests])})
 
 
+def tells_no_secret(content: str, config: KeepJudgeConfig) -> bool:
+    """Whether a model looked, and listed none. False when none answered."""
+    verdict = _verdict(content, config)
+    return not isinstance(verdict, RulesVerdict) and not verdict.secrets
+
+
 def _letters(text: str) -> list[tuple[str, int]]:
     """The letters and digits of a text, each with its place in it. Case, accents
     and full-width digits are evened out."""

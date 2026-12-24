@@ -15,7 +15,13 @@ from skink_memory.engine.heams_api.api import BaseMemorySystem
 from skink_memory.engine.forgotten import FORGOTTEN_META_KEY, forgotten_messages
 from skink_memory.engine.design.retain.lifecycle import NOT_JUDGED
 from skink_memory.engine.heams_api.base import FAILED_TO_RETAIN
-from skink_memory.engine.keep import CHECKED_META_KEY, CHECKED_ONLY, DERIVED_FROM_META_KEY
+from skink_memory.engine.keep import (
+    CHECKED_META_KEY,
+    CHECKED_ONLY,
+    DERIVED_FROM_META_KEY,
+    KeepJudgeConfig,
+    tells_no_secret,
+)
 
 from skink_memory.agent_maps import (
     MAX_BODY_CHARS,
@@ -168,7 +174,8 @@ LIST_TOOLS = [
     _app_tool(
         "memory_edit",
         "Replace one memory's words, carrying the app's provenance.",
-        {"id": _MEMORY_ID, "content": _bounded_string("content")},
+        {"id": _MEMORY_ID, "content": _bounded_string("content"), "checked_only": _CHECKED_ONLY},
+        optional=("checked_only",),
     ),
     _app_tool("memory_forget", "Forget one memory.", {"id": _MEMORY_ID}),
     _app_tool("memory_restore", "Take back forgetting one memory.", {"id": _MEMORY_ID}),
@@ -286,7 +293,12 @@ def build_server(
                 reason = "a memory needs some words"
             if reason is not None:
                 return _error(reason)
-            return await write(lambda: listed.edit(arguments["id"], content, provenance))
+            judge = getattr(memory.config, "keep_judge", KeepJudgeConfig())
+            return await write(
+                lambda: listed.edit(
+                    arguments["id"], content, provenance, lambda words: tells_no_secret(words, judge)
+                )
+            )
         if name == "memory_forget":
             return await write(lambda: listed.forget(arguments["id"]))
         if name == "memory_restore":

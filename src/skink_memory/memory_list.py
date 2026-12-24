@@ -10,12 +10,13 @@ forgotten one is marked so (engine/forgotten.py)."""
 from __future__ import annotations
 
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from skink_memory import omp_exchange as exchange
 from skink_memory.engine import forgotten
-from skink_memory.engine.keep import CHECKED_META_KEY, DERIVED_FROM_META_KEY
+from skink_memory.engine.keep import CHECKED_META_KEY, CHECKED_ONLY, DERIVED_FROM_META_KEY
 from skink_memory.engine.same_thing import NEWS_ABOUT_META_KEY
 from skink_memory.engine.temporal import said_at
 from skink_memory.omp_runtime import _Store
@@ -60,13 +61,23 @@ class MemoryList:
             "more": len(rest) > limit,
         }
 
-    def edit(self, memory_id: str, content: str, provenance: dict[str, Any]) -> dict[str, Any]:
+    def edit(
+        self,
+        memory_id: str,
+        content: str,
+        provenance: dict[str, Any],
+        tells_no_secret: Callable[[str], bool] = lambda content: False,
+    ) -> dict[str, Any]:
         store = _Store(self.storage_dir)
         old = _find(store, memory_id)
         if old is None or not _shown(store, old):
             return {"memory": None}
         if content == old.content:
             return {"memory": _view(old)}
+        # The new words can repeat the old ones, so an online model isn't asked
+        # about them when the old ones were never checked. Saved either way.
+        may_ask = CHECKED_META_KEY in old.metadata or not CHECKED_ONLY.get()
+        checked = {CHECKED_META_KEY: True} if may_ask and tells_no_secret(content) else {}
         origin, identifier, rev = exchange._identity(old, store.origin)
         # Now the person's own words, whoever wrote the memory. It stays news
         # about whatever the old wording was news about.
@@ -77,6 +88,7 @@ class MemoryList:
             content,
             {
                 **kept,
+                **checked,
                 **_kept_fields(old),
                 PROVENANCE_META_KEY: provenance,
                 exchange.REVISION_META_KEY: {"origin": origin, "identifier": identifier, "parents": [rev]},
