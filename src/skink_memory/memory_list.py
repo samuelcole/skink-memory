@@ -113,7 +113,7 @@ class MemoryList:
     def restore(self, memory_id: str) -> dict[str, Any]:
         store = _Store(self.storage_dir)
         record = _find(store, memory_id)
-        if record is None or store.sealed(record) or not forgotten.clear(store.canonical, [memory_id]):
+        if record is None or store.sealed(record) or not forgotten.restore(store.canonical, memory_id):
             return {"memory": None}
         store.save()
         return {"memory": _view(_find(store, memory_id))}

@@ -15,7 +15,7 @@ import pytest
 from conftest import mcp_client
 from test_sampling import _asks_whether_to_keep
 from skink_memory.engine import keep, recall_strategies
-from skink_memory.engine.design.retain.lifecycle import NOT_JUDGED
+from skink_memory.engine.design.retain.lifecycle import NOT_JUDGED, NOT_JUDGED_BUT_FORGOT
 from skink_memory.engine.keep import KeepJudgeConfig, KeepVerdict
 from skink_memory.engine.milamem import MilaMemConfig, MilaMemMemorySystem
 
@@ -228,7 +228,7 @@ def test_without_an_answer_nothing_is_stored(silent, message: str) -> None:
 
 def test_without_an_answer_someone_is_still_forgotten(silent) -> None:
     said, disk = silent("Forget Karl. My wifi password is sunflower.")
-    assert said == NOT_JUDGED
+    assert said == NOT_JUDGED_BUT_FORGOT and said.startswith(NOT_JUDGED)
     assert f"{ASKED}Karl." in disk and "skink/forgotten" in disk
     assert "sunflower" not in disk
 

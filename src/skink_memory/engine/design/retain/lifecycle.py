@@ -8,6 +8,7 @@ from ...keep import (
     ASKED_TO_FORGET,
     CHECKED_META_KEY,
     CHECKED_ONLY,
+    LATE,
     CUT,
     DERIVED_FROM_META_KEY,
     KeepJudgeConfig,
@@ -58,6 +59,9 @@ class RetainOutcome:
 
 # What a retain answers when the client should ask again later.
 NOT_JUDGED = "Not judged yet: no model answered."
+# The same, but whoever it names has been forgotten.
+NOT_JUDGED_BUT_FORGOT = NOT_JUDGED + " Whoever it names is forgotten."
+TOO_LATE = "Too late: something newer was said or changed."
 
 
 class RetainRuntime(Protocol):
@@ -130,6 +134,22 @@ def _news_metadata(
     return {**metadata, same_thing.NEWS_ABOUT_META_KEY: ids}
 
 
+def _not_since(
+    canonical_store: CanonicalMemoryStoreState, about: set[str], request: CanonicalMemoryRecord
+) -> set[str]:
+    """`about`, for a late request without what the user said or took back
+    since they typed it."""
+    if not LATE.get():
+        return about
+    asked = said_at(request.metadata)
+    return {
+        record.id
+        for record in canonical_store.records
+        if record.id in about
+        and max(said_at(record.metadata), forgotten.restored_at(record)) <= asked
+    }
+
+
 def _mark_forgotten(canonical_store: CanonicalMemoryStoreState, request_id: str) -> None:
     """Marks what a request to forget is news about (SKK-578). An earlier
     request isn't something to forget."""
@@ -137,6 +157,7 @@ def _mark_forgotten(canonical_store: CanonicalMemoryStoreState, request_id: str)
     if not forgotten.is_request(request):
         return
     about = set(request.metadata.get(same_thing.NEWS_ABOUT_META_KEY) or ())
+    about = _not_since(canonical_store, about, request)
     forgotten.mark(
         canonical_store,
         {
@@ -188,7 +209,10 @@ class RetainLifecycle:
         )
         if position is None:
             return ask
-        about = _named_by(canonical_store, new)
+        new = canonical_store.records[position]
+        about = _not_since(canonical_store, _named_by(canonical_store, new), new)
+        kept = _not_since(canonical_store, {record.id for record in alike}, new)
+        alike = [record for record in alike if record.id in kept]
         if ask and alike:
             # In the order they were said: the model follows a story better than
             # a list by similarity. Facts from one message share a sequence
@@ -252,6 +276,24 @@ class RetainLifecycle:
                 )
             judged = judged.model_copy(update={"facts": named})
             content = " ".join(named)
+        if LATE.get():
+            asked = [
+                fact
+                for fact in (judged.facts if judged is not None and judged.keep else [])
+                if fact.startswith(ASKED_TO_FORGET)
+            ]
+            if not asked:
+                # Not in the raw store either: it may be what they forgot.
+                return RetainOutcome(
+                    message=TOO_LATE,
+                    status="skipped",
+                    raw_write_count=0,
+                    canonical_write_count=0,
+                    stored_raw_count=len(runtime._load_raw_store().records),
+                    stored_canonical_count=len(runtime._load_canonical_store().records),
+                )
+            judged = judged.model_copy(update={"facts": asked})
+            content = " ".join(asked)
         # A kept message becomes the facts the model wrote from it, each a
         # memory of its own pointing back to the message; without facts, the
         # message itself is the memory.
@@ -450,7 +492,7 @@ class RetainLifecycle:
             if said_again:
                 runtime._save_canonical_store(canonical_store)
             return raw_only(
-                NOT_JUDGED
+                NOT_JUDGED_BUT_FORGOT
                 if unjudged
                 else "Memory already exists; skipping duplicate canonical projection."
             )
@@ -556,7 +598,7 @@ class RetainLifecycle:
         runtime._save_canonical_store(canonical_store)
 
         return RetainOutcome(
-            message=NOT_JUDGED if unjudged else "Successfully saved to memory.",
+            message=NOT_JUDGED_BUT_FORGOT if unjudged else "Successfully saved to memory.",
             status="success",
             raw_write_count=1,
             canonical_write_count=len(projected),

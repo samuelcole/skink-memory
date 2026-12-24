@@ -15,8 +15,9 @@ from skink_memory.engine import consolidation, recall_strategies, same_thing
 from skink_memory.engine.consolidation import ConsolidationVerdict
 from skink_memory.engine.design.retain import lifecycle as retain_lifecycle
 from skink_memory.engine.forgotten import FORGOTTEN_META_KEY
-from skink_memory.engine.keep import KeepJudgeConfig, KeepVerdict
+from skink_memory.engine.keep import LATE, KeepJudgeConfig, KeepVerdict, RulesVerdict
 from skink_memory.engine.milamem import MilaMemConfig, MilaMemMemorySystem
+from skink_memory.memory_list import MemoryList
 
 PARTY = "Julie is going to Tom's party."
 FORGET_JULIE = "The user asked to forget Julie."
@@ -145,3 +146,70 @@ def test_other_news_marks_nothing(memory: Memory) -> None:
     memory.about[hired] = {JOB}
     memory.say(JOB, hired)
     assert memory.recalled() == {JOB: False, hired: False}
+
+
+@pytest.fixture
+def late(memory: Memory, monkeypatch: pytest.MonkeyPatch):
+    """Says a message typed on that day, after what was typed since. `facts`
+    are what the model wrote from it; None when no model answered."""
+
+    def say(day: int, message: str, facts: list[str] | None) -> str:
+        verdict = (
+            RulesVerdict(keep=True, facts=[message], unjudged=True)
+            if facts is None
+            else KeepVerdict(keep=bool(facts), facts=facts)
+        )
+        monkeypatch.setattr(retain_lifecycle, "judge_keep", lambda content, config: verdict)
+        memory.engine._retain_lifecycle.keep_judge = KeepJudgeConfig(enabled=True)
+        token = LATE.set(True)
+        try:
+            provenance = {"source": "user_turn", "at": f"2026-11-{day:02d}T00:00:00Z"}
+            return memory.engine.retain(message, metadata={"skink/provenance": provenance})
+        finally:
+            LATE.reset(token)
+
+    return say
+
+
+def test_a_late_message_only_forgets(memory: Memory, late) -> None:
+    memory.say(JOB, SISTER)
+    assert late(1, "My sister's in Porto. Forget my job search.", [SISTER, "The user has a sister.", FORGET_JOB])
+    assert memory.recalled() == {JOB: True, SISTER: False, FORGET_JOB: False}
+    stored = "".join(p.read_text() for p in memory.folder.glob("*.json"))
+    assert "has a sister" not in stored and "My sister's in" not in stored
+
+
+def test_a_late_message_brings_nothing_back(memory: Memory, late) -> None:
+    memory.say(PARTY, FORGET_JULIE)
+    before = {p.name: p.read_text() for p in memory.folder.glob("*.json")}
+    assert late(1, PARTY, [PARTY]) == retain_lifecycle.TOO_LATE
+    assert memory.recalled() == {PARTY: True, FORGET_JULIE: False}
+    assert before == {p.name: p.read_text() for p in memory.folder.glob("*.json")}
+
+
+@pytest.mark.parametrize("answered", [True, False])
+def test_a_late_request_leaves_what_was_said_since(memory: Memory, late, answered: bool) -> None:
+    """Named or picked by the model, and also when it's said again since."""
+    since = "Julie is the user's new neighbor."
+    memory.about[FORGET_JULIE] = {PARTY, since}
+    memory.say(PARTY, SISTER, since)
+    late(2, FORGET_JULIE, [FORGET_JULIE] if answered else None)
+    assert memory.recalled() == {PARTY: True, SISTER: False, since: False, FORGET_JULIE: False}
+    # The same request, sent once more: nothing changes, and PARTY said again stays.
+    memory.engine._retain_lifecycle.keep_judge = KeepJudgeConfig(enabled=False)
+    memory.say(PARTY)
+    late(2, FORGET_JULIE, [FORGET_JULIE])
+    assert memory.recalled() == {PARTY: False, SISTER: False, since: False, FORGET_JULIE: False}
+
+
+def test_a_late_request_leaves_what_was_restored_since(memory: Memory, late) -> None:
+    memory.say(PARTY, FORGET_JULIE)
+    listed = MemoryList(memory.folder)
+    party = next(r["id"] for r in json.loads((memory.folder / "canonical.json").read_text())["records"] if r["content"] == PARTY)
+    assert listed.restore(party)["memory"]["content"] == PARTY
+    late(2, FORGET_JULIE, [FORGET_JULIE])
+    assert memory.recalled()[PARTY] is False
+    # A new request still counts.
+    memory.engine._retain_lifecycle.keep_judge = KeepJudgeConfig(enabled=False)
+    memory.say(FORGET_JULIE)
+    assert memory.recalled()[PARTY] is True
