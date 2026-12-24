@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from skink_memory.engine import consolidation as consolidation_module
+from skink_memory.engine import forgotten
 from skink_memory.engine import recall_strategies as recall_strategies_module
 from skink_memory.engine.milamem import (
     MilaMemMemorySystem,
@@ -593,3 +594,25 @@ def test_consolidate_clears_stale_pending_ids_for_already_superseded_records(
 
     assert result == "No active memories required consolidation."
     assert _pending_ids(memory) == []
+
+
+def test_consolidate_passes_over_a_forgotten_memory(
+    memory: MilaMemMemorySystem,
+) -> None:
+    """Merged, it would lose its mark, or take a memory that isn't forgotten
+    with it. Once the mark is off, it's compared like any other."""
+    memory.retain("Alice's home is Paris.")
+    memory.retain("Alice's home is Rome.")
+    store = memory._load_canonical_store()
+    paris = store.records[0].id
+    assert forgotten.mark(store, [paris]) == [paris]
+    memory._save_canonical_store(store)
+
+    memory.consolidate()
+    assert [r["status"] for r in _canonical_records(memory)] == ["active", "active"]
+
+    store = memory._load_canonical_store()
+    forgotten.clear(store, [paris])
+    memory._save_canonical_store(store)
+    memory.consolidate()
+    assert [r["status"] for r in _canonical_records(memory)] == ["superseded", "active"]

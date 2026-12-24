@@ -47,6 +47,7 @@ from skink_memory.engine.design.storage_type.repository import (
     save_canonical_store,
     save_raw_store,
 )
+from skink_memory.engine.forgotten import FORGOTTEN_META_KEY, is_marked
 
 from skink_memory.agent_maps import AgentMapStore, SiteToolStore
 from skink_memory.backends import DEFAULT_EMBEDDING, build_memory_system
@@ -61,6 +62,8 @@ REVISION_META_KEY = "skink/omp_revision"
 FIELDS_META_KEY = "skink/omp_fields"
 TOMBSTONES_META_KEY = "skink/omp_tombstones"
 LOCAL_STATE_KEY = "skink.local"
+# The mark of a memory the user asked to forget (engine/forgotten.py).
+FORGOTTEN_KEY = "skink.forgotten"
 ORIGIN_FILE = "skink-origin"
 TEXT_MEDIA_TYPES = ("text/plain", "text/markdown")
 MAX_BODY_CHARS = 4000
@@ -294,6 +297,8 @@ def _export_record(
     imported = record.metadata.get(OMP_META_KEY)
     if imported is not None and REVISION_META_KEY not in record.metadata:
         obj = {**imported["object"], "body": record.content}
+        obj.pop(FORGOTTEN_KEY, None)
+        obj.update(_forgotten(record))
         obj.setdefault("rev", identities[record.id][2])
         if imported["origin"] != origin:
             obj["origin"] = imported["origin"]
@@ -324,12 +329,17 @@ def _export_record(
     links = [*(fields.get("links") or []), *links]
     if links:
         obj["links"] = links
+    obj.update(_forgotten(record))
     obj["skink.provenance"] = provenance or None
     obj["skink.milamem"] = {
         "canonical": record.model_dump(mode="json", exclude={"content"}),
         "raw": raw.model_dump(mode="json") if raw is not None else None,
     }
     return obj
+
+
+def _forgotten(record: CanonicalMemoryRecord) -> dict[str, Any]:
+    return {FORGOTTEN_KEY: record.metadata[FORGOTTEN_META_KEY]} if is_marked(record) else {}
 
 
 def _local_state(record: CanonicalMemoryRecord, identities: dict[str, tuple[str, str, str]]) -> dict[str, Any]:
@@ -688,6 +698,8 @@ class _Importer:
             PROVENANCE_META_KEY: self.provenance,
             OMP_META_KEY: {"origin": origin, "object": envelope},
         }
+        if FORGOTTEN_KEY in obj:
+            metadata[FORGOTTEN_META_KEY] = obj[FORGOTTEN_KEY]
         taken = {record.id for record in self.canonical_store.records}
         record_id = obj["identifier"] if obj["identifier"] not in taken else f"canonical:{uuid.uuid4().hex}"
         record = append_record(
@@ -848,6 +860,10 @@ def _malformed(obj: dict[str, Any]) -> str | None:
     for field in ("valid_until", "forgotten_at", "created_at"):
         if field in obj and _parse_timestamp(obj[field]) is None:
             return f"`{field}` isn't an ISO 8601 time"
+    if FORGOTTEN_KEY in obj:
+        mark = obj[FORGOTTEN_KEY]
+        if not isinstance(mark, dict) or _parse_timestamp(mark.get("at")) is None:
+            return f"`{FORGOTTEN_KEY}` must be an object with an ISO 8601 time, `at`"
     local = obj.get(LOCAL_STATE_KEY)
     if local is not None:
         if not isinstance(local, dict) or local.get("status") not in ("active", *RETIRED_STATUSES):

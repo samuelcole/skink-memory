@@ -60,13 +60,14 @@ Every `retain` call must carry provenance in the request's `_meta`, set by the t
 | Tool | Arguments | Result (`structuredContent`) |
 | --- | --- | --- |
 | `retain` | `content`: string, 1–4000 chars | `{ "stored": boolean, "reason"?: string }` |
-| `recall` | `query`: string, 1–1000 chars; `top_k`: integer 1–10, default 5; `with_source`: boolean, default false | `{ "memories": [{ "content": string, "provenance": <as above>, "score"?: number, "source"?: string }] }` |
+| `recall` | `query`: string, 1–1000 chars; `top_k`: integer 1–10, default 5; `with_source`: boolean, default false | `{ "memories": [{ "content": string, "provenance": <as above>, "score"?: number, "source"?: string, "forgotten"?: true }] }` |
 | `delete` | `query`: string, 1–1000 chars | `{ "result": string }` |
 | `consolidate` | none | `{ "result": string }` |
 | `map_get`, `map_put`, `map_delete`, `map_list`, `site_tool_get`, `site_tool_put`, `site_tool_delete` | see [Agent maps](#agent-maps) | |
 | `memory_list`, `memory_edit`, `memory_forget`, `memory_restore` | see [The person's list](#the-persons-list) | |
 
 - `source` is the message a memory was written from, as the user typed it. It's returned only with `with_source: true`, and only for a memory written from a message. The app asks for it only for the agent's own recall, never for turn memory.
+- `forgotten` is on a memory the user asked Skink to forget. Recall still returns it, so the app must tell the model it's forgotten and not to be brought up.
 - `score` is how relevant the memory is to the query, as the server measures it; skink-memory sends the cosine similarity of their embeddings. A memory that leads an older one (below) carries the older one's score when that's higher, so the floor doesn't drop it. Turn memory leaves out a memory scoring under its floor, so a server whose scores run on another scale should leave `score` out, and its memories are then never filtered.
 - `recall` returns memories most relevant first. The newest thing the user typed about a match comes just ahead of it, even if it resembles the query less: "I think I'm over my cold" leads "I'm feeling sick". The older memory stays, though a memory that leads takes one of the places asked for, so the least relevant match can drop out. Only `user_turn` memories lead. The client's model decides what a new memory is news about, once, when it's saved: it's shown up to 20 similar earlier memories, and the ones it names are kept as `skink/news_about` ids in the new memory's metadata. A request to forget someone, kept as "The user asked to forget Tilda.", is also linked to every earlier memory that names them, whatever the model says, and again to those said since when it's typed again. The name needs a capital and has to match as written; other wordings are left to the model. When no model answers, or with `--llm none`, nothing else is linked and memories rank by their own scores. An import doesn't restore these links. Typing something again, in the same words or others, moves its memory's provenance to the newer message. The app applies its own limits in that order, then shows the agent what's left newest first, by provenance `at`, so a later memory leads: a user overrides or retracts a memory by saying something newer. An imported memory is dated when it was imported.
 - Every input schema sets `additionalProperties: false`.
@@ -85,12 +86,11 @@ Lets the app show people what's remembered, and lets them reword or forget one m
 | `memory_forget` | `id` | `{ "forgotten": boolean }` |
 | `memory_restore` | `id` | `{ "memory": <the memory> \| null }` |
 
-- The list holds what `recall` can return and nothing else, newest first by provenance `at`. `query` matches the memory's own words, in any case. `total` counts every match, on this page or not.
+- The list holds what `recall` can return, newest first by provenance `at`, with one exception: forgotten memories, and the requests to forget them ("The user asked to forget Tilda."), are never in it, in what `query` finds or in `total`. Some may be secret, so nothing lists them. The words alone don't make a request: a memory of a page that says the same stays in the list. `query` matches the memory's own words, in any case. `total` counts every match, on this page or not.
 - `memory_edit` needs provenance in `_meta`, like `retain`, with source `user_turn`: the words are now the person's. The memory gets a new `id`, is dated by that provenance, so it moves to the top of the list, and exports as a revision of the old one. It keeps its media type and validity dates, but not its title, tags, path, evidence or links, which can repeat the old words. An edit that changes no words changes nothing, and returns the memory as it was.
-- `null` or `false` means the memory isn't there any more: it was forgotten, reworded, or replaced by a newer one. Nothing changes then.
-- After an edit or a forget, no recall returns the old words, for any AI. That includes `with_source`: the message the memory was written from is no longer returned with the other memories written from it either.
-- **Forgetting isn't erasure.** The old text stays in the store's files, and a forgotten memory is exported like a deleted one, with `valid_until`. `memory_restore` brings back a forgotten memory, but not a source message that was dropped with it, and not one a tombstone covers or a newer revision has replaced.
-- Saying the same thing again makes a new memory.
+- `null` or `false` means the memory isn't in the list any more: it was forgotten, reworded, or replaced by a newer one. For `memory_restore`, it means there's no mark to take off. Nothing changes then.
+- After an edit, no recall returns the old words, for any AI. That includes `with_source`: the message the memory was written from is no longer returned with the other memories written from it either.
+- **Forgetting is a mark.** `memory_forget` changes nothing else about the memory: it keeps its words, its links and its source message, and `recall` returns it with `forgotten`. `memory_restore` takes the mark off. Consolidation passes over a marked memory, so it's never merged with one that isn't. A marked memory is exported with `skink.forgotten: { "at" }`, which an import keeps; another OMP tool may not know it.
 - An `after` that was never in the list gives an empty page.
 
 ## Agent maps

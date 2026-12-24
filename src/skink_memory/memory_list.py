@@ -4,17 +4,17 @@ alone (CONTRACT.md).
 
 It names memories by id, so unlike `delete` it never guesses which one is
 meant, and it asks no model. Like everything else here it erases no text: a
-reworded memory is replaced by a new one, and a forgotten one is marked
-deleted. Recall reads neither."""
+reworded memory is replaced by a new one, which recall reads instead, and a
+forgotten one is marked so (engine/forgotten.py)."""
 
 from __future__ import annotations
 
-import time
 import uuid
 from pathlib import Path
 from typing import Any
 
 from skink_memory import omp_exchange as exchange
+from skink_memory.engine import forgotten
 from skink_memory.engine.keep import DERIVED_FROM_META_KEY
 from skink_memory.engine.same_thing import NEWS_ABOUT_META_KEY
 from skink_memory.engine.temporal import said_at
@@ -51,7 +51,7 @@ class MemoryList:
             start = next((i + 1 for i, record in enumerate(ranked) if record.id == after), len(ranked))
 
         def matches(record) -> bool:
-            return _current(store, record) and wanted in record.content.casefold()
+            return _shown(store, record) and wanted in record.content.casefold()
 
         rest = [record for record in ranked[start:] if matches(record)]
         return {
@@ -63,7 +63,7 @@ class MemoryList:
     def edit(self, memory_id: str, content: str, provenance: dict[str, Any]) -> dict[str, Any]:
         store = _Store(self.storage_dir)
         old = _find(store, memory_id)
-        if old is None or not _current(store, old):
+        if old is None or not _shown(store, old):
             return {"memory": None}
         if content == old.content:
             return {"memory": _view(old)}
@@ -92,25 +92,17 @@ class MemoryList:
     def forget(self, memory_id: str) -> dict[str, Any]:
         store = _Store(self.storage_dir)
         record = _find(store, memory_id)
-        if record is None or not _current(store, record):
+        if record is None or not _shown(store, record):
             return {"forgotten": False}
-        _drop_source(store, record)
-        store.seal(record, time.time())
+        forgotten.mark(store.canonical, [memory_id])
         store.save()
         return {"forgotten": True}
 
     def restore(self, memory_id: str) -> dict[str, Any]:
         store = _Store(self.storage_dir)
         record = _find(store, memory_id)
-        if record is None or record.status != "deleted" or store.sealed(record) or exchange._is_placeholder(record):
+        if record is None or store.sealed(record) or not forgotten.clear(store.canonical, [memory_id]):
             return {"memory": None}
-        # A newer revision, imported or written through OMP since, has taken
-        # its place.
-        origin, identifier, rev = exchange._identity(record, store.origin)
-        if rev not in store.heads((origin, identifier)):
-            return {"memory": None}
-        store._replace(record, status="active", deleted_at=None)
-        store.canonical.pending_consolidation_ids.append(record.id)
         store.save()
         return {"memory": _view(_find(store, memory_id))}
 
@@ -119,9 +111,12 @@ def _find(store: _Store, memory_id: str):
     return next((record for record in store.canonical.records if record.id == memory_id), None)
 
 
-def _current(store: _Store, record) -> bool:
-    """What recall reads, less what a tombstone covers."""
-    return record.status == "active" and not store.sealed(record)
+def _shown(store: _Store, record) -> bool:
+    """What recall reads, less what a tombstone covers, and less what the user
+    asked to forget and the asking: a list of those could give a secret away."""
+    if record.status != "active" or store.sealed(record):
+        return False
+    return not forgotten.is_marked(record) and not forgotten.is_request(record)
 
 
 def _kept_fields(record) -> dict[str, Any]:

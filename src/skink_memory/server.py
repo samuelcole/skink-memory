@@ -12,6 +12,7 @@ import mcp.server.lowlevel
 import mcp.server.stdio
 import mcp.types as types
 from skink_memory.engine.heams_api.api import BaseMemorySystem
+from skink_memory.engine.forgotten import FORGOTTEN_META_KEY
 from skink_memory.engine.keep import DERIVED_FROM_META_KEY
 
 from skink_memory.agent_maps import (
@@ -187,6 +188,8 @@ def _parse_rendered_entry(rendered: str, *, with_source: bool = False) -> dict[s
     derived_from = metadata.get(DERIVED_FROM_META_KEY)
     if with_source and isinstance(derived_from, dict) and isinstance(derived_from.get("content"), str):
         entry["source"] = derived_from["content"]
+    if FORGOTTEN_META_KEY in metadata:
+        entry["forgotten"] = True
     return entry
 
 
