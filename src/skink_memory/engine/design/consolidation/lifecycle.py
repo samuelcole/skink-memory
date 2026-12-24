@@ -54,12 +54,10 @@ class ConsolidationLifecycle:
     def run(self, runtime: ConsolidationRuntime) -> ConsolidationOutcome:
         canonical_store = runtime._load_canonical_store()
         # Skink: merged with another memory, a forgotten one would lose its mark
-        # or pass it on.
-        active_records = [
-            record
-            for record in _active_canonical_records(canonical_store.records)
-            if not is_marked(record)
-        ]
+        # or pass it on. It keeps its place in the queue, for when the mark goes.
+        active_records = _active_canonical_records(canonical_store.records)
+        marked_ids = {record.id for record in active_records if is_marked(record)}
+        active_records = [r for r in active_records if r.id not in marked_ids]
         active_ids = {record.id for record in active_records}
         pending_order = [
             record_id
@@ -72,7 +70,7 @@ class ConsolidationLifecycle:
         ]
         deferred_pending = pending_order[
             runtime.config.consolidation.max_pending_per_run :
-        ]
+        ] + [i for i in canonical_store.pending_consolidation_ids if i in marked_ids]
         pending_ids = set(selected_pending)
         canonical_store.pending_consolidation_ids = list(deferred_pending)
 

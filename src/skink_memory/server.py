@@ -297,12 +297,12 @@ def _handle_recall(memory: MilaMemMemorySystem, arguments: dict[str, Any]):
         if score is not None:
             entry["score"] = float(score)
         memories.append(entry)
-    # One message can hold several memories. Beside one that isn't forgotten, it
-    # would repeat what is, with nothing to say so.
-    beside = [entry for entry in memories if "source" in entry and "forgotten" not in entry]
-    if beside:
+    # One message can hold several memories. Once one is forgotten, nothing would
+    # say which of the message's words that is about, so it goes with none of them.
+    sourced = [entry for entry in memories if "source" in entry]
+    if sourced:
         forgotten = forgotten_messages(memory._load_canonical_store())
-        for entry in beside:
+        for entry in sourced:
             if entry["source"] in forgotten:
                 del entry["source"]
     return {"memories": memories}

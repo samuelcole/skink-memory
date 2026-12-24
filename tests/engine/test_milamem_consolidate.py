@@ -610,6 +610,7 @@ def test_consolidate_passes_over_a_forgotten_memory(
 
     memory.consolidate()
     assert [r["status"] for r in _canonical_records(memory)] == ["active", "active"]
+    assert _pending_ids(memory) == [paris]  # its turn is still to come
 
     store = memory._load_canonical_store()
     forgotten.clear(store, [paris])

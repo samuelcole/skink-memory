@@ -42,15 +42,13 @@ def mark(store: CanonicalMemoryStoreState, ids: Collection[str]) -> list[str]:
 
 def clear(store: CanonicalMemoryStoreState, ids: Collection[str]) -> list[str]:
     """Takes the mark off the active memories among `ids`, and returns those.
-    Consolidation passed them over, so it looks at them next time."""
+    One that consolidation hasn't judged yet is still in its queue."""
     cleared = []
     for position, record in enumerate(store.records):
         if record.id in ids and record.status == "active" and is_marked(record):
             metadata = {k: v for k, v in record.metadata.items() if k != FORGOTTEN_META_KEY}
             store.records[position] = record.model_copy(update={"metadata": metadata})
             cleared.append(record.id)
-    pending = store.pending_consolidation_ids
-    pending.extend(record_id for record_id in cleared if record_id not in pending)
     return cleared
 
 
