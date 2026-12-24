@@ -3,7 +3,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Literal, NamedTuple, Protocol
 
-from ... import consolidation, same_thing
+from ... import consolidation, forgotten, same_thing
 from ...keep import (
     DERIVED_FROM_META_KEY,
     KeepJudgeConfig,
@@ -208,6 +208,16 @@ class RetainLifecycle:
             else CandidateResult(records=[], top_score=None)
             for memory in memories
         ]
+        # Skink: what resembles the message as it was typed.
+        like_typed = {
+            record.id
+            for record, score in (
+                runtime._candidate_records(content, dedup_records, now=now).ranked
+                if dedup_enabled
+                else ()
+            )
+            if score >= same_thing.TYPED_FLOOR
+        }
         if dedup_enabled:
             runtime._save_embedding_cache()
 
@@ -312,6 +322,15 @@ class RetainLifecycle:
                 )
             canonical_store.records.append(canonical_record)
 
+            # Skink: all that a model may be shown to compare this memory with.
+            shown = like_typed | {
+                record.id
+                for record, score in candidate_result.ranked
+                if score >= same_thing.FACT_FLOOR
+            }
+            if forgotten.is_request(canonical_record) and candidate_result.top_record:
+                shown.add(candidate_result.top_record.id)
+
             # judge_cluster (same one consolidate() uses) is the sole authority
             # on duplicate/conflict/unrelated once the floor is cleared.
             if (
@@ -322,6 +341,7 @@ class RetainLifecycle:
                 # Skink: this message may already have replaced or repeated it.
                 and candidate_result.top_record.id not in superseded_ids
                 and candidate_result.top_record.id not in repeated_ids
+                and candidate_result.top_record.id in shown
             ):
                 judged_group = [canonical_record, candidate_result.top_record]
                 try:
@@ -363,6 +383,7 @@ class RetainLifecycle:
                         record
                         for record, score in candidate_result.ranked
                         if score >= same_thing.ASK_FLOOR
+                        and record.id in shown
                         and record.id not in superseded_ids
                         and record.id not in repeated_ids
                     ][: same_thing.ASK_AT_MOST],
