@@ -137,13 +137,6 @@ def _like_typed(
     }
 
 
-def _stands_alone(record: CanonicalMemoryRecord) -> bool:
-    """Skink: whether no other memory may replace `record`, nor it another. A
-    request to forget isn't a new version of what it names, and what's said
-    again after it was forgotten is a memory of its own."""
-    return forgotten.is_request(record) or forgotten.is_marked(record)
-
-
 class RetainLifecycle:
     @staticmethod
     def _link_news(
@@ -229,18 +222,20 @@ class RetainLifecycle:
             if dedup_enabled
             else []
         )
-        # Skink: a request to forget isn't compared with earlier ones. They
-        # resemble each other whatever they're about, and can hold what the user
-        # least wants repeated.
+        # Skink: no model is shown a forgotten memory, so in other words it's
+        # saved as a new one. A request to forget isn't compared with earlier
+        # ones either. They resemble each other whatever they're about, and can
+        # hold what the user least wants repeated.
+        comparable = [record for record in dedup_records if not forgotten.is_marked(record)]
         typed = typed_by_user(metadata)
         requests = [typed and memory.startswith(ASKED_TO_FORGET) for memory in memories]
         others = (
-            [record for record in dedup_records if not forgotten.is_request(record)]
+            [record for record in comparable if not forgotten.is_request(record)]
             if any(requests)
-            else dedup_records
+            else comparable
         )
         candidate_results = [
-            runtime._candidate_records(memory, others if request else dedup_records, now=now)
+            runtime._candidate_records(memory, others if request else comparable, now=now)
             if dedup_enabled
             else CandidateResult(records=[], top_score=None)
             for memory, request in zip(memories, requests)
@@ -304,8 +299,7 @@ class RetainLifecycle:
         repeated_ids = {
             record.id for record in known if any(runtime._is_duplicate(m, [record]) for m in memories)
         }
-        # Skink: said again, a memory is the newest thing the user said, and no
-        # longer forgotten.
+        # Skink: said again, a memory is the newest thing the user said.
         said_again = False
         if typed_by_user(raw_record.metadata):
             for position, record in enumerate(canonical_store.records):
@@ -322,8 +316,15 @@ class RetainLifecycle:
                             )
                         }
                     )
-                    forgotten.clear(canonical_store, [record.id])
                     said_again = True
+            # And no longer forgotten, whoever said it first.
+            again = [
+                record.id
+                for record in canonical_store.records
+                if forgotten.is_marked(record)
+                and any(runtime._is_duplicate(memory, [record]) for memory in memories)
+            ]
+            said_again = bool(forgotten.clear(canonical_store, again)) or said_again
         projected = [
             (index, memory, candidate_result)
             for index, (memory, candidate_result) in enumerate(zip(memories, candidate_results))
@@ -365,11 +366,12 @@ class RetainLifecycle:
                 likeness = runtime._likeness([memory.removeprefix(ASKED_TO_FORGET)], alike)
                 if max(likeness) >= same_thing.NAMED_FLOOR:
                     shown.add(alike[likeness.index(max(likeness))].id)
+            # Neither replaces the other: a request, and what it names.
             closest, closeness = next(
                 (
                     (record, score)
                     for record, score in candidate_result.ranked
-                    if not _stands_alone(record)
+                    if not forgotten.is_request(record)
                 ),
                 (None, 0.0),
             )
