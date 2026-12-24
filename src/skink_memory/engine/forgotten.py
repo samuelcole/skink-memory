@@ -42,15 +42,13 @@ def mark(store: CanonicalMemoryStoreState, ids: Collection[str]) -> list[str]:
 
 def clear(store: CanonicalMemoryStoreState, ids: Collection[str]) -> list[str]:
     """Takes the mark off the active memories among `ids`, and returns those.
-    Consolidation passed them over, so it looks at them next time."""
+    One that consolidation hasn't judged yet is still in its queue."""
     cleared = []
     for position, record in enumerate(store.records):
         if record.id in ids and record.status == "active" and is_marked(record):
             metadata = {k: v for k, v in record.metadata.items() if k != FORGOTTEN_META_KEY}
             store.records[position] = record.model_copy(update={"metadata": metadata})
             cleared.append(record.id)
-    pending = store.pending_consolidation_ids
-    pending.extend(record_id for record_id in cleared if record_id not in pending)
     return cleared
 
 
@@ -69,6 +67,7 @@ def is_request(record: CanonicalMemoryRecord) -> bool:
 
 
 def forgotten_messages(store: CanonicalMemoryStoreState) -> set[str]:
-    """The messages that forgotten memories were written from."""
+    """The messages that forgotten memories were written from. Also once a newer
+    memory has replaced one: the message still has the forgotten words."""
     sources = [record.metadata.get(DERIVED_FROM_META_KEY) for record in store.records if is_marked(record)]
     return {source["content"] for source in sources if isinstance(source, dict) and isinstance(source.get("content"), str)}
