@@ -5,6 +5,7 @@ from typing import Any, Literal, NamedTuple, Protocol
 
 from ... import consolidation, forgotten, same_thing
 from ...keep import (
+    ASKED_TO_FORGET,
     DERIVED_FROM_META_KEY,
     KeepJudgeConfig,
     RulesVerdict,
@@ -121,32 +122,19 @@ def _news_metadata(
     return {**metadata, same_thing.NEWS_ABOUT_META_KEY: ids}
 
 
-def _shown(
-    runtime: RetainRuntime,
-    new: CanonicalMemoryRecord,
-    message: str,
-    ranked: tuple[tuple[CanonicalMemoryRecord, float], ...],
+def _like_typed(
+    runtime: RetainRuntime, message: str, results: list[CandidateResult]
 ) -> set[str]:
-    """Skink: ids of the earlier memories a model may be shown, to compare them
-    with `new`. `ranked` holds the most similar ones."""
-    alike = {record.id for record, score in ranked if score >= same_thing.FACT_FLOOR}
-    if not ranked or not typed_by_user(new.metadata):
-        return alike
-    likeness = runtime._likeness(
-        same_thing.sentences(message), [record for record, _ in ranked]
-    )
-    typed = {
+    """Skink: ids of the candidates that resemble a sentence the user typed."""
+    records = list({r.id: r for result in results for r, _ in result.ranked}.values())
+    if not records:
+        return set()
+    likeness = runtime._likeness(same_thing.sentences(message), records)
+    return {
         record.id
-        for (record, _), score in zip(ranked, likeness)
+        for record, score in zip(records, likeness)
         if score >= same_thing.TYPED_FLOOR
     }
-    if not forgotten.is_request(new):
-        return alike | typed
-    # Requests resemble each other whatever they're about, and earlier ones can
-    # hold what the user least wants repeated. In another language a request may
-    # resemble nothing, so the closest of the others is shown as well.
-    others = [record.id for record, _ in ranked if not forgotten.is_request(record)]
-    return (typed & set(others)) | set(others[:1])
 
 
 class RetainLifecycle:
@@ -234,12 +222,23 @@ class RetainLifecycle:
             if dedup_enabled
             else []
         )
+        # Skink: a request to forget isn't compared with earlier ones. They
+        # resemble each other whatever they're about, and can hold what the user
+        # least wants repeated.
+        typed = typed_by_user(metadata)
+        requests = [typed and memory.startswith(ASKED_TO_FORGET) for memory in memories]
+        others = (
+            [record for record in dedup_records if not forgotten.is_request(record)]
+            if any(requests)
+            else dedup_records
+        )
         candidate_results = [
-            runtime._candidate_records(memory, dedup_records, now=now)
+            runtime._candidate_records(memory, others if request else dedup_records, now=now)
             if dedup_enabled
             else CandidateResult(records=[], top_score=None)
-            for memory in memories
+            for memory, request in zip(memories, requests)
         ]
+        like_typed = _like_typed(runtime, content, candidate_results) if typed else set()
         if dedup_enabled:
             runtime._save_embedding_cache()
 
@@ -344,7 +343,15 @@ class RetainLifecycle:
                 )
             canonical_store.records.append(canonical_record)
 
-            shown = _shown(runtime, canonical_record, content, candidate_result.ranked)
+            # Skink: all that a model may be shown to compare this memory with.
+            shown = like_typed | {
+                record.id
+                for record, score in candidate_result.ranked
+                if score >= same_thing.FACT_FLOOR
+            }
+            # In another language a request to forget can resemble nothing.
+            if requests[index] and candidate_result.top_record is not None:
+                shown.add(candidate_result.top_record.id)
 
             # judge_cluster (same one consolidate() uses) is the sole authority
             # on duplicate/conflict/unrelated once the floor is cleared.

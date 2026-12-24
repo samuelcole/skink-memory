@@ -30,7 +30,10 @@ ASK_AT_MOST = 20
 # match with an English fact, and for memories nobody typed (SKK-566).
 TYPED_FLOOR = 0.25
 FACT_FLOOR = 0.65
-_SENTENCE_END = re.compile(r"(?<=[.!?。！？])\s*|\n+")
+# Not inside an address: scraps of one resemble any "The user has".
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+|(?<=[。！？])|\n+")
+_SHORTEST_SENTENCE = 5
+_MOST_SENTENCES = 64
 
 # Sorting into three lists matters: asked only which notes are about the same
 # thing, a small local model says yes to nearly all of them.
@@ -92,9 +95,10 @@ def names_who_is_forgotten(new: str, earlier: list[str]) -> list[int]:
 
 def sentences(typed: str) -> list[str]:
     """The message, and each sentence of it: news at the end of a long message
-    is lost in the whole."""
-    parts = [part.strip() for part in _SENTENCE_END.split(typed)]
-    return [typed, *(part for part in parts if part and part != typed)]
+    is lost in the whole. Of very many, the longest ones."""
+    parts = dict.fromkeys(part.strip() for part in _SENTENCE_END.split(typed))
+    kept = [part for part in parts if len(part) >= _SHORTEST_SENTENCE and part != typed]
+    return [typed, *sorted(kept, key=len, reverse=True)[:_MOST_SENTENCES]]
 
 
 class SameThingVerdict(BaseModel):

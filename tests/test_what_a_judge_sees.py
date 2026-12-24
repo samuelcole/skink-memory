@@ -15,6 +15,7 @@ import mcp.types as types
 import pytest
 
 from conftest import mcp_client
+from skink_memory.engine import same_thing
 
 SECRETS = [
     "The user has HIV.",
@@ -75,6 +76,8 @@ async def _shown(tmp_path, typed: str, fact: str, *earlier: str, source: str = "
         ("I have a cold.", "The user has a cold."),
         ("I broke up with Karl.", "The user broke up with Karl."),
         ("I'm so tired this week.", "The user is tired this week."),
+        # Scraps of an address resemble any "The user has".
+        ("I have a cold. See https://www.example.com/index.php?id=3&user=7.", "The user has a cold."),
         # Alike enough for the check for repeats too.
         ("I have the flu.", "The user has the flu."),
     ],
@@ -108,9 +111,11 @@ async def test_a_request_to_forget_in_another_language_shows_only_the_closest(tm
 @pytest.mark.semantic
 async def test_an_earlier_request_to_forget_does_not_take_its_place(tmp_path):
     dog, cat = "The user has a dog called Rex.", "The user asked to forget their cat."
-    shown = await _shown(tmp_path, "Vergiss meinen Hund.", "The user asked to forget their dog.", dog, cat)
+    # More than are ranked: they must not crowd it out either.
+    asked = [cat, *(f"The user asked to forget their {thing}." for thing in "flat car job knee trip rent bike boss sofa lamp desk coat boat tent book shoes phone piano garden cousin".split())]
+    shown = await _shown(tmp_path, "Vergiss meinen Hund.", "The user asked to forget their dog.", dog, *asked)
     assert dog in shown
-    assert [memory for memory in [*SECRETS, cat] if memory in shown] == []
+    assert [memory for memory in [*SECRETS, *asked] if memory in shown] == []
 
 
 @pytest.mark.semantic
@@ -140,3 +145,15 @@ async def test_news_at_the_end_of_a_long_message_is_shown_what_it_is_about(tmp_p
     shown = await _shown(tmp_path, chores * 4 + "I moved to Glasgow.", "The user moved to Glasgow.", leith)
     assert leith in shown
     assert [secret for secret in SECRETS if secret in shown] == []
+
+
+def test_sentences():
+    assert same_thing.sentences("I quit.") == ["I quit."]
+    assert same_thing.sentences("J. R. is ill. See https://a.example/b.php?c=1.") == [
+        "J. R. is ill. See https://a.example/b.php?c=1.",
+        "See https://a.example/b.php?c=1.",
+        "is ill.",
+    ]
+    assert same_thing.sentences("猫が死んだ。会社も辞めた。")[1:] == ["会社も辞めた。", "猫が死んだ。"]
+    assert len(same_thing.sentences("\n".join(f"Row {n} of a table" for n in range(500)))) == 65
+    assert same_thing.sentences("." * 4000) == ["." * 4000]
