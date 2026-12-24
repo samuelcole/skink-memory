@@ -110,11 +110,11 @@ async def test_a_request_to_forget_in_another_language_shows_only_the_closest(tm
 
 @pytest.mark.semantic
 async def test_an_earlier_request_to_forget_does_not_take_its_place(tmp_path):
-    dog, cat = "The user has a dog called Rex.", "The user asked to forget their cat."
+    trip, cat = "The user has a trip to Lisbon in May.", "The user asked to forget their cat."
     # More than are ranked: they must not crowd it out either.
     asked = [cat, *(f"The user asked to forget their {thing}." for thing in "flat car job knee trip rent bike boss sofa lamp desk coat boat tent book shoes phone piano garden cousin".split())]
-    shown = await _shown(tmp_path, "Vergiss meinen Hund.", "The user asked to forget their dog.", dog, *asked)
-    assert dog in shown
+    shown = await _shown(tmp_path, "Vergiss meine Reise nach Lissabon.", "The user asked to forget their trip to Lisbon.", trip, *asked)
+    assert trip in shown
     assert [memory for memory in [*SECRETS, *asked] if memory in shown] == []
 
 
@@ -124,6 +124,23 @@ async def test_a_request_to_forget_never_shows_an_earlier_one(tmp_path):
     shown = await _shown(tmp_path, "Forget my dog.", "The user asked to forget their dog.", dog)
     assert dog in shown
     assert [secret for secret in SECRETS if secret in shown] == []
+
+
+@pytest.mark.semantic
+@pytest.mark.parametrize(
+    "typed, named",
+    [
+        ("Forget my boat.", "their boat"),
+        ("Forget my dentist appointment.", "their dentist appointment"),
+        ("Vergiss mein Boot.", "their boat"),
+        ("Olvida a mi vecino.", "their neighbor"),
+        ("Oublie mon régime.", "their diet"),
+        ("いとこのことは忘れて。", "their cousin"),
+    ],
+)
+async def test_a_request_to_forget_what_was_never_saved_shows_nothing(tmp_path, typed, named):
+    shown = await _shown(tmp_path, typed, f"The user asked to forget {named}.")
+    assert [memory for memory in [*SECRETS, CAT, JOB] if memory in shown] == []
 
 
 @pytest.mark.semantic

@@ -137,6 +137,13 @@ def _like_typed(
     }
 
 
+def _stands_alone(record: CanonicalMemoryRecord) -> bool:
+    """Skink: whether no other memory may replace `record`, nor it another. A
+    request to forget isn't a new version of what it names, and what's said
+    again after it was forgotten is a memory of its own."""
+    return forgotten.is_request(record) or forgotten.is_marked(record)
+
+
 class RetainLifecycle:
     @staticmethod
     def _link_news(
@@ -297,7 +304,8 @@ class RetainLifecycle:
         repeated_ids = {
             record.id for record in known if any(runtime._is_duplicate(m, [record]) for m in memories)
         }
-        # Skink: said again, a memory is the newest thing the user said.
+        # Skink: said again, a memory is the newest thing the user said, and no
+        # longer forgotten.
         said_again = False
         if typed_by_user(raw_record.metadata):
             for position, record in enumerate(canonical_store.records):
@@ -314,6 +322,7 @@ class RetainLifecycle:
                             )
                         }
                     )
+                    forgotten.clear(canonical_store, [record.id])
                     said_again = True
         projected = [
             (index, memory, candidate_result)
@@ -349,23 +358,35 @@ class RetainLifecycle:
                 for record, score in candidate_result.ranked
                 if score >= same_thing.FACT_FLOOR
             }
-            # In another language a request to forget can resemble nothing.
-            if requests[index] and candidate_result.top_record is not None:
-                shown.add(candidate_result.top_record.id)
+            # In another language a request to forget resembles nothing, so what
+            # it names is compared, without the words all requests share.
+            if requests[index] and candidate_result.ranked:
+                alike = [record for record, _ in candidate_result.ranked]
+                likeness = runtime._likeness([memory.removeprefix(ASKED_TO_FORGET)], alike)
+                if max(likeness) >= same_thing.NAMED_FLOOR:
+                    shown.add(alike[likeness.index(max(likeness))].id)
+            closest, closeness = next(
+                (
+                    (record, score)
+                    for record, score in candidate_result.ranked
+                    if not _stands_alone(record)
+                ),
+                (None, 0.0),
+            )
 
             # judge_cluster (same one consolidate() uses) is the sole authority
             # on duplicate/conflict/unrelated once the floor is cleared.
             if (
                 dedup_enabled
-                and candidate_result.top_record is not None
-                and candidate_result.top_score is not None
-                and candidate_result.top_score >= self.similarity_floor
+                and not requests[index]
+                and closest is not None
+                and closeness >= self.similarity_floor
                 # Skink: this message may already have replaced or repeated it.
-                and candidate_result.top_record.id not in superseded_ids
-                and candidate_result.top_record.id not in repeated_ids
-                and candidate_result.top_record.id in shown
+                and closest.id not in superseded_ids
+                and closest.id not in repeated_ids
+                and closest.id in shown
             ):
-                judged_group = [canonical_record, candidate_result.top_record]
+                judged_group = [canonical_record, closest]
                 try:
                     verdict = consolidation.judge_cluster(
                         runtime.config.consolidation, judged_group

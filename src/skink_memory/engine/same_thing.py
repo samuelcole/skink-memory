@@ -30,6 +30,9 @@ ASK_AT_MOST = 20
 # match with an English fact, and for memories nobody typed (SKK-566).
 TYPED_FLOOR = 0.25
 FACT_FLOOR = 0.65
+# What a request to forget names, "their dog", against a memory. The whole
+# request resembles any "The user has".
+NAMED_FLOOR = 0.5
 # Not inside an address: scraps of one resemble any "The user has".
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+|(?<=[。！？])|\n+")
 _SHORTEST_SENTENCE = 5
