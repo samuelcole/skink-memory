@@ -170,7 +170,7 @@ async def test_a_store_skink_memory_wrote_recalls_the_same_in_stock_milamem(tmp_
                 {"content": content},
                 meta={"skink/provenance": _provenance(index, source, site)},
             )
-            assert stored.structuredContent == {"stored": True}
+            assert stored.structuredContent["stored"] is True  # one of them is a question
         await session.call_tool("delete", {"query": DELETED})
         for query in QUERIES:
             recalled = await session.call_tool("recall", {"query": query, "top_k": 10})

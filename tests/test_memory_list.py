@@ -239,7 +239,10 @@ def test_forgetting_and_undoing_lose_nothing(two_facts, tmp_path):
     assert listed.edit(dog, "The user has no dog.", _provenance(5)) == {"memory": None}
     assert _records(tmp_path) == marked
     assert listed.restore(dog)["memory"]["id"] == dog
-    assert (_records(tmp_path), _queued(tmp_path)) == (before, queued)
+    # And now only that this was taken back, and when.
+    after = _records(tmp_path)
+    assert after[changed].metadata.pop(forgotten.RESTORED_META_KEY)["at"]
+    assert (after, _queued(tmp_path)) == (before, queued)
     assert listed.restore(dog) == {"memory": None}
 
 

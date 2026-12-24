@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
 from .keep import ASKED_TO_FORGET, DERIVED_FROM_META_KEY, typed_by_user
+from .temporal import parse_temporal_timestamp
 
 if TYPE_CHECKING:
     from .design.storage_type.canonical_projection import CanonicalMemoryRecord
@@ -21,6 +22,8 @@ if TYPE_CHECKING:
 
 # {"at": when it was forgotten, ISO 8601}
 FORGOTTEN_META_KEY = "skink/forgotten"
+# {"at": when the person took that back, ISO 8601}
+RESTORED_META_KEY = "skink/restored"
 
 
 def is_marked(record: CanonicalMemoryRecord) -> bool:
@@ -50,6 +53,25 @@ def clear(store: CanonicalMemoryStoreState, ids: Collection[str]) -> list[str]:
             store.records[position] = record.model_copy(update={"metadata": metadata})
             cleared.append(record.id)
     return cleared
+
+
+def restore(store: CanonicalMemoryStoreState, memory_id: str) -> bool:
+    """Takes the mark off, and notes when: a request to forget that arrives
+    late must not put it back. Returns whether there was one."""
+    if not clear(store, [memory_id]):
+        return False
+    at = datetime.now(timezone.utc).isoformat()
+    for position, record in enumerate(store.records):
+        if record.id == memory_id:
+            metadata = {**record.metadata, RESTORED_META_KEY: {"at": at}}
+            store.records[position] = record.model_copy(update={"metadata": metadata})
+    return True
+
+
+def restored_at(record: CanonicalMemoryRecord) -> float:
+    """When the person last took back forgetting it; -inf if they never did."""
+    parsed = parse_temporal_timestamp((record.metadata.get(RESTORED_META_KEY) or {}).get("at"))
+    return parsed.timestamp() if parsed is not None else float("-inf")
 
 
 def is_request(record: CanonicalMemoryRecord) -> bool:

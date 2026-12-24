@@ -13,11 +13,17 @@ import mcp.server.stdio
 import mcp.types as types
 from skink_memory.engine.heams_api.api import BaseMemorySystem
 from skink_memory.engine.forgotten import FORGOTTEN_META_KEY, forgotten_messages
-from skink_memory.engine.design.retain.lifecycle import NOT_JUDGED
+from skink_memory.engine.design.retain.lifecycle import (
+    NOT_JUDGED,
+    NOT_JUDGED_BUT_FORGOT,
+    SAYS_NOTHING,
+    TOO_LATE,
+)
 from skink_memory.engine.heams_api.base import FAILED_TO_RETAIN
 from skink_memory.engine.keep import (
     CHECKED_META_KEY,
     CHECKED_ONLY,
+    LATE,
     DERIVED_FROM_META_KEY,
     KeepJudgeConfig,
     tells_no_secret,
@@ -70,7 +76,15 @@ TOOLS = [
         description="Save a memory, carrying the caller's provenance.",
         inputSchema={
             "type": "object",
-            "properties": {"content": _bounded_string("content"), "checked_only": _CHECKED_ONLY},
+            "properties": {
+                "content": _bounded_string("content"),
+                "checked_only": _CHECKED_ONLY,
+                "late": {
+                    "type": "boolean",
+                    "description": "The user typed or changed something since this message. "
+                    "Only what it asks to forget is done, and nothing newer is forgotten.",
+                },
+            },
             "required": ["content"],
             "additionalProperties": False,
         },
@@ -258,6 +272,7 @@ def build_server(
             client_model.bind(server.request_context.session)
         # Each call runs in a copy of this context, so it's set for this one alone.
         CHECKED_ONLY.set(arguments.get("checked_only") is True)
+        LATE.set(arguments.get("late") is True)
         if name == "retain":
             provenance, reason = _retain_provenance(server)
             if reason is not None:
@@ -267,6 +282,12 @@ def build_server(
             # The client may ask again, once its model can answer.
             if said == NOT_JUDGED:
                 return {"stored": False, "reason": NOT_JUDGED}
+            if said == NOT_JUDGED_BUT_FORGOT:
+                return {"stored": False, "reason": said, "forgot": True}
+            if said == SAYS_NOTHING:
+                return {"stored": True, "kept": False}
+            if said == TOO_LATE:
+                return {"stored": False, "reason": TOO_LATE}
             if said.startswith(FAILED_TO_RETAIN):
                 return {"stored": False, "reason": "The memory couldn't be saved."}
             return {"stored": True}
