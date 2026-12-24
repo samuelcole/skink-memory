@@ -33,7 +33,7 @@ FACT_FLOOR = 0.65
 # Not inside an address: scraps of one resemble any "The user has".
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+|(?<=[。！？])|\n+")
 _SHORTEST_SENTENCE = 5
-_MOST_SENTENCES = 64
+_MOST_SENTENCES = 200
 
 # Sorting into three lists matters: asked only which notes are about the same
 # thing, a small local model says yes to nearly all of them.

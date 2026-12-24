@@ -155,5 +155,5 @@ def test_sentences():
         "is ill.",
     ]
     assert same_thing.sentences("猫が死んだ。会社も辞めた。")[1:] == ["会社も辞めた。", "猫が死んだ。"]
-    assert len(same_thing.sentences("\n".join(f"Row {n} of a table" for n in range(500)))) == 65
+    assert len(same_thing.sentences("\n".join(f"Row {n} of a table" for n in range(500)))) == 201
     assert same_thing.sentences("." * 4000) == ["." * 4000]
