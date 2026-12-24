@@ -5,6 +5,7 @@ from typing import Any, Literal, NamedTuple, Protocol
 
 from ... import consolidation, forgotten, same_thing
 from ...keep import (
+    ASKED_TO_FORGET,
     DERIVED_FROM_META_KEY,
     KeepJudgeConfig,
     RulesVerdict,
@@ -66,6 +67,10 @@ class RetainRuntime(Protocol):
         *,
         now: datetime,
     ) -> CandidateResult: ...
+
+    def _likeness(
+        self, texts: list[str], records: list[CanonicalMemoryRecord]
+    ) -> list[float]: ...
 
     def _windowed_active_canonical_records(
         self,
@@ -132,6 +137,21 @@ def _mark_forgotten(canonical_store: CanonicalMemoryStoreState, request_id: str)
             if record.id in about and not forgotten.is_request(record)
         },
     )
+
+
+def _like_typed(
+    runtime: RetainRuntime, message: str, results: list[CandidateResult]
+) -> set[str]:
+    """Skink: ids of the candidates that resemble a sentence the user typed."""
+    records = list({r.id: r for result in results for r, _ in result.ranked}.values())
+    if not records:
+        return set()
+    likeness = runtime._likeness(same_thing.sentences(message), records)
+    return {
+        record.id
+        for record, score in zip(records, likeness)
+        if score >= same_thing.TYPED_FLOOR
+    }
 
 
 class RetainLifecycle:
@@ -219,12 +239,25 @@ class RetainLifecycle:
             if dedup_enabled
             else []
         )
+        # Skink: no model is shown a forgotten memory, so in other words it's
+        # saved as a new one. A request to forget isn't compared with earlier
+        # ones either. They resemble each other whatever they're about, and can
+        # hold what the user least wants repeated.
+        comparable = [record for record in dedup_records if not forgotten.is_marked(record)]
+        typed = typed_by_user(metadata)
+        requests = [typed and memory.startswith(ASKED_TO_FORGET) for memory in memories]
+        others = (
+            [record for record in comparable if not forgotten.is_request(record)]
+            if any(requests)
+            else comparable
+        )
         candidate_results = [
-            runtime._candidate_records(memory, dedup_records, now=now)
+            runtime._candidate_records(memory, others if request else comparable, now=now)
             if dedup_enabled
             else CandidateResult(records=[], top_score=None)
-            for memory in memories
+            for memory, request in zip(memories, requests)
         ]
+        like_typed = _like_typed(runtime, content, candidate_results) if typed else set()
         if dedup_enabled:
             runtime._save_embedding_cache()
 
@@ -285,21 +318,45 @@ class RetainLifecycle:
         }
         model_answers = not isinstance(judged, RulesVerdict)
 
+        def shown_with(index: int) -> set[str]:
+            """Skink: ids of all that a model may be shown to compare with
+            this memory."""
+            ranked = candidate_results[index].ranked
+            shown = like_typed | {
+                record.id for record, score in ranked if score >= same_thing.FACT_FLOOR
+            }
+            # In another language a request to forget resembles nothing, so what
+            # it names is compared, without the words all requests share.
+            if requests[index] and ranked:
+                alike = [record for record, _ in ranked]
+                likeness = runtime._likeness([memories[index].removeprefix(ASKED_TO_FORGET)], alike)
+                if max(likeness) >= same_thing.NAMED_FLOOR:
+                    shown.add(alike[likeness.index(max(likeness))].id)
+            return shown
+
         def ask_about(
-            candidate_result: CandidateResult, superseded_ids: list[str]
+            index: int, shown: set[str], superseded_ids: list[str]
         ) -> list[CanonicalMemoryRecord]:
             return [
                 record
-                for record, score in candidate_result.ranked
+                for record, score in candidate_results[index].ranked
                 if score >= same_thing.ASK_FLOOR
+                and record.id in shown
                 and record.id not in superseded_ids
                 and record.id not in repeated_ids
             ][: same_thing.ASK_AT_MOST]
 
-        # Skink: said again, a memory is the newest thing the user said, and no
-        # longer forgotten.
+        # Skink: said again, a memory is the newest thing the user said.
         said_again = False
         if typed_by_user(raw_record.metadata):
+            # And no longer forgotten, whoever said it first.
+            again = [
+                record.id
+                for record in canonical_store.records
+                if forgotten.is_marked(record)
+                and any(runtime._is_duplicate(memory, [record]) for memory in memories)
+            ]
+            said_again = bool(forgotten.clear(canonical_store, again))
             for position, record in enumerate(canonical_store.records):
                 if record.id in repeated_ids and said_at(raw_record.metadata) > said_at(
                     record.metadata
@@ -309,20 +366,17 @@ class RetainLifecycle:
                     canonical_store.records[position] = record.model_copy(
                         update={"metadata": metadata}
                     )
-                    forgotten.clear(canonical_store, [record.id])
                     said_again = True
                     if forgotten.is_request(record):
                         # Asked again: also about what was said since.
-                        alike = next(
-                            result
-                            for m, result in zip(memories, candidate_results)
-                            if runtime._is_duplicate(m, [record])
+                        index = next(
+                            i for i, m in enumerate(memories) if runtime._is_duplicate(m, [record])
                         )
                         model_answers = self._link_news(
                             runtime,
                             canonical_store,
                             record,
-                            ask_about(alike, []),
+                            ask_about(index, shown_with(index), []),
                             ask=model_answers,
                         )
                         _mark_forgotten(canonical_store, record.id)
@@ -353,21 +407,30 @@ class RetainLifecycle:
                 )
             canonical_store.records.append(canonical_record)
 
+            shown = shown_with(index)
+            # Neither replaces the other: a request, and what it names.
+            closest, closeness = next(
+                (
+                    (record, score)
+                    for record, score in candidate_result.ranked
+                    if not forgotten.is_request(record)
+                ),
+                (None, 0.0),
+            )
+
             # judge_cluster (same one consolidate() uses) is the sole authority
             # on duplicate/conflict/unrelated once the floor is cleared.
             if (
                 dedup_enabled
-                # Skink: a request to forget marks what it's about, below, and
-                # replaces nothing.
-                and not forgotten.is_request(canonical_record)
-                and candidate_result.top_record is not None
-                and candidate_result.top_score is not None
-                and candidate_result.top_score >= self.similarity_floor
+                and not requests[index]
+                and closest is not None
+                and closeness >= self.similarity_floor
                 # Skink: this message may already have replaced or repeated it.
-                and candidate_result.top_record.id not in superseded_ids
-                and candidate_result.top_record.id not in repeated_ids
+                and closest.id not in superseded_ids
+                and closest.id not in repeated_ids
+                and closest.id in shown
             ):
-                judged_group = [canonical_record, candidate_result.top_record]
+                judged_group = [canonical_record, closest]
                 try:
                     verdict = consolidation.judge_cluster(
                         runtime.config.consolidation, judged_group
@@ -403,7 +466,7 @@ class RetainLifecycle:
                     runtime,
                     canonical_store,
                     canonical_record,
-                    ask_about(candidate_result, superseded_ids),
+                    ask_about(index, shown, superseded_ids),
                     # A model that just failed isn't made to time out again.
                     ask=model_answers,
                 )

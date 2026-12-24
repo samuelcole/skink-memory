@@ -610,9 +610,25 @@ def test_consolidate_passes_over_a_forgotten_memory(
 
     memory.consolidate()
     assert [r["status"] for r in _canonical_records(memory)] == ["active", "active"]
+    assert _pending_ids(memory) == [paris]  # its turn is still to come
 
     store = memory._load_canonical_store()
     forgotten.clear(store, [paris])
     memory._save_canonical_store(store)
     memory.consolidate()
     assert [r["status"] for r in _canonical_records(memory)] == ["superseded", "active"]
+
+
+def test_a_forgotten_memory_keeps_its_place_in_the_queue(
+    memory: MilaMemMemorySystem,
+) -> None:
+    memory.config.consolidation.max_pending_per_run = 1
+    for home in ("Alice's home is Paris.", "Carol's home is Oslo.", "Dave's home is Lima."):
+        memory.retain(home)
+    store = memory._load_canonical_store()
+    alice, _, dave = (record.id for record in store.records)
+    forgotten.mark(store, [alice])
+    memory._save_canonical_store(store)
+
+    memory.consolidate()
+    assert _pending_ids(memory) == [alice, dave]

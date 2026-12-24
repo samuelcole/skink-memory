@@ -157,6 +157,7 @@ def test_names_are_linked_beside_what_the_model_picks(
     memory: Memory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(same_thing, "ASK_FLOOR", -1.0)
+    monkeypatch.setattr(same_thing, "TYPED_FLOOR", -1.0)
     forget, boat = "The user asked to forget Tilda.", "The user's neighbor has a boat."
     memory.news = {forget: {boat}}
     memory.say(boat, "Tilda is a potter.", "Karl is a vet.", forget)
@@ -171,6 +172,7 @@ def test_names_are_linked_when_the_model_does_not_answer(
         raise RuntimeError("no client model")
 
     monkeypatch.setattr(same_thing, "ASK_FLOOR", -1.0)
+    monkeypatch.setattr(same_thing, "TYPED_FLOOR", -1.0)
     monkeypatch.setattr(same_thing, "judge_same_thing", no_model)
     forget = "The user asked to forget Tilda."
     memory.say("Tilda is a potter.", "Karl is a vet.", forget)
@@ -188,6 +190,7 @@ def test_news_after_a_request_to_forget_still_leads_it(
     memory: Memory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(same_thing, "ASK_FLOOR", -1.0)
+    monkeypatch.setattr(same_thing, "TYPED_FLOOR", -1.0)
     forget, back = "The user asked to forget Tilda.", "The user made up with Tilda."
     memory.news = {back: {forget}}
     memory.say("Tilda is a potter.", forget, back)
@@ -209,10 +212,20 @@ def test_asking_again_keeps_the_links_there_were(
     memory: Memory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(same_thing, "ASK_FLOOR", -1.0)
+    monkeypatch.setattr(same_thing, "TYPED_FLOOR", -1.0)
     forget, boat = "The user asked to forget Tilda.", "The user's neighbor has a boat."
     memory.news = {forget: {boat}}
     memory.say(boat, forget, "Tilda is a potter.", forget)
     assert memory.linked(forget) == [boat, "Tilda is a potter."]
+
+
+def test_asking_again_shows_no_model_what_does_not_resemble_it(
+    memory: Memory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(same_thing, "ASK_FLOOR", -1.0)
+    forget = "The user asked to forget Tilda."
+    memory.say(forget, "Karl is a vet.", forget)
+    assert memory.asked == []
 
 
 def test_a_fact_from_the_same_message_is_not_linked(

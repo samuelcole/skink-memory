@@ -16,7 +16,7 @@ from skink_memory.engine import forgotten, keep
 from skink_memory.engine.design.delete.lifecycle import build_active_delete_candidates
 from skink_memory.memory_list import MemoryList
 from skink_memory.omp_exchange import export_bundle, import_bundle, load_stores
-from skink_memory.omp_runtime import OmpRuntime
+from skink_memory.omp_runtime import OmpRuntime, _Store
 from skink_memory.server import _handle_recall
 
 EMBEDDING = "st:all-MiniLM-L6-v2"
@@ -36,6 +36,10 @@ def _retain(memory, content: str, minute: int = 0, source: str = "user_turn") ->
 
 def _records(storage) -> dict:
     return {record.content: record for record in load_stores(storage)[1].records}
+
+
+def _queued(storage) -> list[str]:
+    return _Store(storage).canonical.pending_consolidation_ids
 
 
 def _contents(listed: MemoryList, **kwargs) -> list[str]:
@@ -225,7 +229,7 @@ def test_the_message_a_memory_came_from_doesnt_bring_the_old_words_back(two_fact
 def test_forgetting_and_undoing_lose_nothing(two_facts, tmp_path):
     _, listed = two_facts
     dog = _id(listed, "The user's dog is called Biscuit.")
-    before = _records(tmp_path)
+    before, queued = _records(tmp_path), _queued(tmp_path)
     assert listed.forget(dog) == {"forgotten": True}
     # Every other memory is as it was, and this one only gained the mark.
     marked = _records(tmp_path)
@@ -235,8 +239,20 @@ def test_forgetting_and_undoing_lose_nothing(two_facts, tmp_path):
     assert listed.edit(dog, "The user has no dog.", _provenance(5)) == {"memory": None}
     assert _records(tmp_path) == marked
     assert listed.restore(dog)["memory"]["id"] == dog
-    assert _records(tmp_path) == before
+    assert (_records(tmp_path), _queued(tmp_path)) == (before, queued)
     assert listed.restore(dog) == {"memory": None}
+
+
+def test_undo_has_nothing_judged_again(tmp_path):
+    _retain(_memory(tmp_path), "I live in Leith.")
+    store = _Store(tmp_path)
+    store.canonical.pending_consolidation_ids.clear()  # it has been judged
+    store.save()
+    listed = MemoryList(tmp_path)
+    leith = _id(listed, "I live in Leith.")
+    listed.forget(leith)
+    listed.restore(leith)
+    assert _queued(tmp_path) == []
 
 
 def test_what_was_forgotten_and_the_asking_are_never_listed(tmp_path):
@@ -328,7 +344,9 @@ def test_a_message_isnt_repeated_beside_what_wasnt_forgotten(two_facts):
     diet, name = "The user is vegetarian.", "The user's dog is called Biscuit."
     assert sources() == {diet: (True, False), name: (True, False)}
     listed.forget(dog)
-    assert sources() == {diet: (False, False), name: (True, True)}
+    # Nor beside the forgotten one: it says other things too, and only "forgotten"
+    # would be there to say which of them that's about.
+    assert sources() == {diet: (False, False), name: (False, True)}
     listed.restore(dog)
     assert sources() == {diet: (True, False), name: (True, False)}
 
