@@ -68,7 +68,8 @@ def _export_parser() -> argparse.ArgumentParser:
 
 def run_export(argv: list[str]) -> None:
     args = _export_parser().parse_args(argv)
-    export = export_bundle(args.storage)
+    with only_writer(args.storage):
+        export = export_bundle(args.storage)
     if args.bundle is not None:
         write_bundle_dir(export, args.bundle)
         return

@@ -7,6 +7,7 @@ back. With two processes, one's saves would replace the other's.
 from __future__ import annotations
 
 import os
+import sys
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -26,6 +27,8 @@ class StorageInUse(RuntimeError):
 
 
 def _locked(file: int) -> bool:
+    """Whether this process holds it now. Some network disks can't lock files:
+    there, memory works as it would without this, rather than never."""
     try:
         if os.name == "nt":
             msvcrt.locking(file, msvcrt.LK_NBLCK, 1)
@@ -33,6 +36,8 @@ def _locked(file: int) -> bool:
             fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except (BlockingIOError, PermissionError):
         return False
+    except OSError as error:
+        print(f"skink-memory: this storage can't be locked: {error}", file=sys.stderr)
     return True
 
 

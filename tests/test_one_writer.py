@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import errno
+import os
 import subprocess
 
 import pytest
@@ -27,6 +29,17 @@ def test_one_at_a_time(tmp_path):
         pass
 
 
+def test_a_disk_that_cannot_lock_files(tmp_path, monkeypatch, capsys):
+    def refuse(*_):
+        raise OSError(errno.ENOLCK, "No locks available")
+
+    module, name = ("msvcrt", "locking") if os.name == "nt" else ("fcntl", "flock")
+    monkeypatch.setattr(f"{module}.{name}", refuse)
+    with only_writer(tmp_path, wait=0):
+        pass
+    assert "can't be locked" in capsys.readouterr().err
+
+
 @pytest.mark.asyncio
 async def test_a_second_server_ends_and_a_later_one_starts(tmp_path):
     async with mcp_client(backend="milamem", storage=tmp_path) as session:
@@ -41,6 +54,10 @@ async def test_a_second_server_ends_and_a_later_one_starts(tmp_path):
             capture_output=True, text=True, timeout=120,
         )
         assert added.returncode == 1 and "another process" in added.stderr, added
+        exported = subprocess.run(
+            [SERVER_COMMAND, "export", "--storage", str(tmp_path)], capture_output=True, text=True, timeout=120
+        )
+        assert exported.returncode == 1 and not exported.stdout, exported
         assert (await session.list_tools()).tools
     assert _serve(tmp_path).returncode == 0
 
