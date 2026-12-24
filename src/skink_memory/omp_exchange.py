@@ -481,6 +481,11 @@ def _parse_export(bundle: Any) -> tuple[dict[str, Any], list[Any], list[Any]]:
     return manifest, tombstones, memories
 
 
+def check_bundle(bundle: Any) -> None:
+    """Raises BundleError if import_bundle would, and changes nothing."""
+    _parse_export(bundle)
+
+
 def import_bundle(
     bundle: Any,
     storage_dir: Path,

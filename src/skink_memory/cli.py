@@ -12,7 +12,7 @@ from skink_memory.agent_maps import AgentMapStore
 from skink_memory.backends import BACKENDS, DEFAULT_EMBEDDING, build_memory_system
 from skink_memory.importer import import_to_goose, import_to_milamem, read_facts
 from skink_memory.milamem_config import LLM_CHOICES, NONE_LLM
-from skink_memory.omp_exchange import BundleError, export_bundle, import_bundle, read_bundle, write_bundle_dir
+from skink_memory.omp_exchange import BundleError, check_bundle, export_bundle, import_bundle, read_bundle, write_bundle_dir
 from skink_memory.omp_runtime import CAPABILITIES, OmpRuntime
 from skink_memory.one_writer import StorageInUse, only_writer
 from skink_memory.server import serve_omp_stdio, serve_stdio
@@ -88,6 +88,7 @@ def run_import(argv: list[str]) -> None:
             parser.error("--format omp requires --to milamem and --storage")
         try:
             bundle = read_bundle(args.facts_file)
+            check_bundle(bundle)  # a refused one leaves no storage behind
             with only_writer(args.storage):
                 receipt = import_bundle(bundle, args.storage, embedding=args.embedding)
         except BundleError as error:
