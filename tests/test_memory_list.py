@@ -263,7 +263,6 @@ def test_what_was_forgotten_and_the_asking_are_never_listed(tmp_path):
     # A page can say the same. It's no request, so it can't hide there.
     said_by_a_page = "The user asked to forget everything the shop did."
     _retain(memory, said_by_a_page, 2, source="observed")
-    listed.forget(_id(listed, "Tilda plays chess."))
     assert _contents(listed) == [said_by_a_page]
     assert listed.list()["total"] == 1
     for query in ("Tilda", "chess"):

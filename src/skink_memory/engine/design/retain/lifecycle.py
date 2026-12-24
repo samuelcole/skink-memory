@@ -122,6 +122,23 @@ def _news_metadata(
     return {**metadata, same_thing.NEWS_ABOUT_META_KEY: ids}
 
 
+def _mark_forgotten(canonical_store: CanonicalMemoryStoreState, request_id: str) -> None:
+    """Marks what a request to forget is news about (SKK-578). An earlier
+    request isn't something to forget."""
+    request = next(record for record in canonical_store.records if record.id == request_id)
+    if not forgotten.is_request(request):
+        return
+    about = set(request.metadata.get(same_thing.NEWS_ABOUT_META_KEY) or ())
+    forgotten.mark(
+        canonical_store,
+        {
+            record.id
+            for record in canonical_store.records
+            if record.id in about and not forgotten.is_request(record)
+        },
+    )
+
+
 def _like_typed(
     runtime: RetainRuntime, message: str, results: list[CandidateResult]
 ) -> set[str]:
@@ -299,32 +316,75 @@ class RetainLifecycle:
         repeated_ids = {
             record.id for record in known if any(runtime._is_duplicate(m, [record]) for m in memories)
         }
+        model_answers = not isinstance(judged, RulesVerdict)
+
+        def shown_with(index: int) -> set[str]:
+            """Skink: ids of all that a model may be shown to compare with
+            this memory."""
+            ranked = candidate_results[index].ranked
+            shown = like_typed | {
+                record.id for record, score in ranked if score >= same_thing.FACT_FLOOR
+            }
+            # In another language a request to forget resembles nothing, so what
+            # it names is compared, without the words all requests share.
+            if requests[index] and ranked:
+                alike = [record for record, _ in ranked]
+                likeness = runtime._likeness([memories[index].removeprefix(ASKED_TO_FORGET)], alike)
+                if max(likeness) >= same_thing.NAMED_FLOOR:
+                    shown.add(alike[likeness.index(max(likeness))].id)
+            return shown
+
+        def ask_about(
+            index: int, shown: set[str], superseded_ids: list[str]
+        ) -> list[CanonicalMemoryRecord]:
+            return [
+                record
+                for record, score in candidate_results[index].ranked
+                if score >= same_thing.ASK_FLOOR
+                and record.id in shown
+                and record.id not in superseded_ids
+                and record.id not in repeated_ids
+            ][: same_thing.ASK_AT_MOST]
+
         # Skink: said again, a memory is the newest thing the user said.
         said_again = False
         if typed_by_user(raw_record.metadata):
+            # And no longer forgotten, whoever said it first.
+            again = [
+                record.id
+                for record in canonical_store.records
+                if forgotten.is_marked(record)
+                and (
+                    any(runtime._is_duplicate(memory, [record]) for memory in memories)
+                    # The same message, which the model may write up differently.
+                    or not any(requests)
+                    and (record.metadata.get(DERIVED_FROM_META_KEY) or {}).get("content") == content
+                )
+            ]
+            said_again = bool(forgotten.clear(canonical_store, again))
             for position, record in enumerate(canonical_store.records):
                 if record.id in repeated_ids and said_at(raw_record.metadata) > said_at(
                     record.metadata
                 ):
                     provenance = raw_record.metadata["skink/provenance"]
                     metadata = {**record.metadata, "skink/provenance": provenance}
-                    # Asked again to forget someone: also about what was said since.
                     canonical_store.records[position] = record.model_copy(
-                        update={
-                            "metadata": _news_metadata(
-                                canonical_store, metadata, _named_by(canonical_store, record)
-                            )
-                        }
+                        update={"metadata": metadata}
                     )
                     said_again = True
-            # And no longer forgotten, whoever said it first.
-            again = [
-                record.id
-                for record in canonical_store.records
-                if forgotten.is_marked(record)
-                and any(runtime._is_duplicate(memory, [record]) for memory in memories)
-            ]
-            said_again = bool(forgotten.clear(canonical_store, again)) or said_again
+                    if forgotten.is_request(record):
+                        # Asked again: also about what was said since.
+                        index = next(
+                            i for i, m in enumerate(memories) if runtime._is_duplicate(m, [record])
+                        )
+                        model_answers = self._link_news(
+                            runtime,
+                            canonical_store,
+                            record,
+                            ask_about(index, shown_with(index), []),
+                            ask=model_answers,
+                        )
+                        _mark_forgotten(canonical_store, record.id)
         projected = [
             (index, memory, candidate_result)
             for index, (memory, candidate_result) in enumerate(zip(memories, candidate_results))
@@ -337,7 +397,6 @@ class RetainLifecycle:
 
         superseded_ids: list[str] = []
         consolidation_reason: str | None = None
-        model_answers = not isinstance(judged, RulesVerdict)
         for index, memory, candidate_result in projected:
             canonical_record = runtime._canonical_projector.project(raw_record)
             if facts:
@@ -353,19 +412,7 @@ class RetainLifecycle:
                 )
             canonical_store.records.append(canonical_record)
 
-            # Skink: all that a model may be shown to compare this memory with.
-            shown = like_typed | {
-                record.id
-                for record, score in candidate_result.ranked
-                if score >= same_thing.FACT_FLOOR
-            }
-            # In another language a request to forget resembles nothing, so what
-            # it names is compared, without the words all requests share.
-            if requests[index] and candidate_result.ranked:
-                alike = [record for record, _ in candidate_result.ranked]
-                likeness = runtime._likeness([memory.removeprefix(ASKED_TO_FORGET)], alike)
-                if max(likeness) >= same_thing.NAMED_FLOOR:
-                    shown.add(alike[likeness.index(max(likeness))].id)
+            shown = shown_with(index)
             # Neither replaces the other: a request, and what it names.
             closest, closeness = next(
                 (
@@ -424,17 +471,11 @@ class RetainLifecycle:
                     runtime,
                     canonical_store,
                     canonical_record,
-                    [
-                        record
-                        for record, score in candidate_result.ranked
-                        if score >= same_thing.ASK_FLOOR
-                        and record.id in shown
-                        and record.id not in superseded_ids
-                        and record.id not in repeated_ids
-                    ][: same_thing.ASK_AT_MOST],
+                    ask_about(index, shown, superseded_ids),
                     # A model that just failed isn't made to time out again.
                     ask=model_answers,
                 )
+                _mark_forgotten(canonical_store, canonical_record.id)
             # Marks it as unchecked so consolidate() knows to compare it later.
             canonical_store.pending_consolidation_ids.append(canonical_record.id)
 

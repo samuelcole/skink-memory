@@ -219,6 +219,15 @@ def test_asking_again_keeps_the_links_there_were(
     assert memory.linked(forget) == [boat, "Tilda is a potter."]
 
 
+def test_asking_again_shows_no_model_what_does_not_resemble_it(
+    memory: Memory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(same_thing, "ASK_FLOOR", -1.0)
+    forget = "The user asked to forget Tilda."
+    memory.say(forget, "Karl is a vet.", forget)
+    assert memory.asked == []
+
+
 def test_a_fact_from_the_same_message_is_not_linked(
     memory: Memory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
