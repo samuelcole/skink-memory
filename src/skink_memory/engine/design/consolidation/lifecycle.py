@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 from ... import consolidation
+from ...forgotten import is_marked
 from ..canonical_helpers import (
     _active_canonical_records,
     _apply_anchor_verdict,
@@ -52,7 +53,11 @@ def _judge_anchor_or_none(
 class ConsolidationLifecycle:
     def run(self, runtime: ConsolidationRuntime) -> ConsolidationOutcome:
         canonical_store = runtime._load_canonical_store()
+        # Skink: merged with another memory, a forgotten one would lose its mark
+        # or pass it on. It keeps its place in the queue, for when the mark goes.
         active_records = _active_canonical_records(canonical_store.records)
+        marked_ids = {record.id for record in active_records if is_marked(record)}
+        active_records = [r for r in active_records if r.id not in marked_ids]
         active_ids = {record.id for record in active_records}
         pending_order = [
             record_id
@@ -63,10 +68,12 @@ class ConsolidationLifecycle:
         selected_pending = pending_order[
             : runtime.config.consolidation.max_pending_per_run
         ]
-        deferred_pending = pending_order[
-            runtime.config.consolidation.max_pending_per_run :
-        ]
         pending_ids = set(selected_pending)
+        deferred_pending = [
+            record_id
+            for record_id in canonical_store.pending_consolidation_ids
+            if record_id in marked_ids | active_ids and record_id not in pending_ids
+        ]
         canonical_store.pending_consolidation_ids = list(deferred_pending)
 
         if not pending_ids:

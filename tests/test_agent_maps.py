@@ -8,6 +8,7 @@ import pytest
 from conftest import mcp_client
 
 SHOP = "https://shop.example"
+LIST_TOOLS = {"memory_list", "memory_edit", "memory_forget", "memory_restore"}
 MAP_TOOLS = {"map_get", "map_put", "map_delete", "map_list", "site_tool_get", "site_tool_put", "site_tool_delete"}
 
 
@@ -36,8 +37,8 @@ async def _put(session, body, origin=SHOP, **provenance):
 async def test_the_server_lists_the_map_tools_beside_the_memory_tools(tmp_path):
     async with mcp_client(backend="milamem", storage=tmp_path) as session:
         tools = {tool.name: tool for tool in (await session.list_tools()).tools}
-        assert MAP_TOOLS | {"retain", "recall", "delete", "consolidate"} == set(tools)
-        for name in MAP_TOOLS:
+        assert MAP_TOOLS | LIST_TOOLS | {"retain", "recall", "delete", "consolidate"} == set(tools)
+        for name in MAP_TOOLS | LIST_TOOLS:
             assert tools[name].inputSchema.get("additionalProperties") is False
 
 

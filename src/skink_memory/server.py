@@ -1,4 +1,4 @@
-"""The stdio MCP server: four tools over one HEAMS memory system, or with
+"""The stdio MCP server: the tools in CONTRACT.md over one HEAMS memory system, or with
 `--surface omp` the Open Memory Protocol runtime calls over the same store."""
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ import mcp.server.lowlevel
 import mcp.server.stdio
 import mcp.types as types
 from skink_memory.engine.heams_api.api import BaseMemorySystem
+from skink_memory.engine.forgotten import FORGOTTEN_META_KEY, forgotten_messages
 from skink_memory.engine.keep import DERIVED_FROM_META_KEY
 
 from skink_memory.agent_maps import (
@@ -23,6 +24,7 @@ from skink_memory.agent_maps import (
     valid_tool_name,
 )
 from skink_memory.engine.model_calls import set_client_completer
+from skink_memory.memory_list import LIST_LIMIT_DEFAULT, LIST_LIMIT_MAX, MemoryList
 from skink_memory.omp_runtime import CAPABILITIES, OmpRuntime
 from skink_memory.provenance import (
     PROVENANCE_META_KEY,
@@ -98,14 +100,16 @@ _ORIGIN = {"type": "string", "minLength": 1, "maxLength": 300}
 _TOOL_NAME = {"type": "string", "maxLength": 100}
 
 
-def _map_tool(name: str, description: str, properties: dict[str, Any]) -> types.Tool:
+def _app_tool(
+    name: str, description: str, properties: dict[str, Any], *, optional: tuple[str, ...] = ()
+) -> types.Tool:
     return types.Tool(
         name=name,
         description=description,
         inputSchema={
             "type": "object",
             "properties": properties,
-            "required": list(properties),
+            "required": [name for name in properties if name not in optional],
             "additionalProperties": False,
         },
     )
@@ -113,29 +117,52 @@ def _map_tool(name: str, description: str, properties: dict[str, Any]) -> types.
 
 # For the app only: the agent's endpoint offers recall alone (CONTRACT.md).
 MAP_TOOLS = [
-    _map_tool("map_get", "Get a site's current agent map.", {"origin": _ORIGIN}),
-    _map_tool(
+    _app_tool("map_get", "Get a site's current agent map.", {"origin": _ORIGIN}),
+    _app_tool(
         "map_put",
         "Store a site's agent map as its newest revision, carrying the app's provenance.",
         {"origin": _ORIGIN, "body": {"type": "object"}},
     ),
-    _map_tool("map_delete", "Mark a site's agent map deleted.", {"origin": _ORIGIN}),
-    _map_tool("map_list", "List every site's current agent map.", {}),
-    _map_tool(
+    _app_tool("map_delete", "Mark a site's agent map deleted.", {"origin": _ORIGIN}),
+    _app_tool("map_list", "List every site's current agent map.", {}),
+    _app_tool(
         "site_tool_get",
         "Get the code and input schema of one of the agent's own tools for a site.",
         {"origin": _ORIGIN, "name": _TOOL_NAME},
     ),
-    _map_tool(
+    _app_tool(
         "site_tool_put",
         "Store one of the agent's own tools for a site as its newest revision, carrying the app's provenance.",
         {"origin": _ORIGIN, "name": _TOOL_NAME, "body": {"type": "object"}},
     ),
-    _map_tool(
+    _app_tool(
         "site_tool_delete",
         "Mark one of the agent's own tools for a site deleted.",
         {"origin": _ORIGIN, "name": _TOOL_NAME},
     ),
+]
+
+_MEMORY_ID = {"type": "string", "minLength": 1, "maxLength": 200}
+
+# For the app only, like the map tools: the person's own list of memories.
+LIST_TOOLS = [
+    _app_tool(
+        "memory_list",
+        "List current memories, newest first.",
+        {
+            "query": {"type": "string", "maxLength": 1000},
+            "after": _MEMORY_ID,
+            "limit": {"type": "integer", "minimum": 1, "maximum": LIST_LIMIT_MAX},
+        },
+        optional=("query", "after", "limit"),
+    ),
+    _app_tool(
+        "memory_edit",
+        "Replace one memory's words, carrying the app's provenance.",
+        {"id": _MEMORY_ID, "content": _bounded_string("content")},
+    ),
+    _app_tool("memory_forget", "Forget one memory.", {"id": _MEMORY_ID}),
+    _app_tool("memory_restore", "Take back forgetting one memory.", {"id": _MEMORY_ID}),
 ]
 
 TOOL_NAMES = tuple(tool.name for tool in TOOLS)
@@ -161,6 +188,8 @@ def _parse_rendered_entry(rendered: str, *, with_source: bool = False) -> dict[s
     derived_from = metadata.get(DERIVED_FROM_META_KEY)
     if with_source and isinstance(derived_from, dict) and isinstance(derived_from.get("content"), str):
         entry["source"] = derived_from["content"]
+    if FORGOTTEN_META_KEY in metadata:
+        entry["forgotten"] = True
     return entry
 
 
@@ -184,6 +213,7 @@ def build_server(
 ) -> "mcp.server.lowlevel.Server":
     server = mcp.server.lowlevel.Server("skink-memory")
     tools = SiteToolStore(maps.dir.parent)
+    listed = MemoryList(maps.dir.parent)
     # The engine runs off the event loop, so its sampling requests to the client
     # can go out and come back mid-call. Writes take turns; recall doesn't wait
     # for them, since every operation reloads the stores and saves atomically,
@@ -202,7 +232,7 @@ def build_server(
 
     @server.list_tools()
     async def list_tools() -> list[types.Tool]:
-        return TOOLS + MAP_TOOLS
+        return TOOLS + MAP_TOOLS + LIST_TOOLS
 
     @server.call_tool()
     async def call_tool(name: str, arguments: dict[str, Any]):
@@ -221,6 +251,28 @@ def build_server(
             return {"result": await write(lambda: memory.delete(arguments["query"]))}
         if name == "consolidate":
             return {"result": await write(memory.consolidate)}
+        if name == "memory_list":
+            return await _in_thread(
+                lambda: listed.list(
+                    query=arguments.get("query", ""),
+                    after=arguments.get("after"),
+                    limit=arguments.get("limit", LIST_LIMIT_DEFAULT),
+                )
+            )
+        if name == "memory_edit":
+            provenance, reason = _retain_provenance(server)
+            if reason is None and provenance["source"] != "user_turn":
+                reason = "memory_edit requires provenance source user_turn"
+            content = arguments["content"].strip()
+            if reason is None and not content:
+                reason = "a memory needs some words"
+            if reason is not None:
+                return _error(reason)
+            return await write(lambda: listed.edit(arguments["id"], content, provenance))
+        if name == "memory_forget":
+            return await write(lambda: listed.forget(arguments["id"]))
+        if name == "memory_restore":
+            return await write(lambda: listed.restore(arguments["id"]))
         if name.startswith("map_"):
             return _handle_map(server, maps, name, arguments)
         if name.startswith("site_tool_"):
@@ -245,6 +297,14 @@ def _handle_recall(memory: MilaMemMemorySystem, arguments: dict[str, Any]):
         if score is not None:
             entry["score"] = float(score)
         memories.append(entry)
+    # One message can hold several memories. Once one is forgotten, nothing would
+    # say which of the message's words that is about, so it goes with none of them.
+    sourced = [entry for entry in memories if "source" in entry]
+    if sourced:
+        forgotten = forgotten_messages(memory._load_canonical_store())
+        for entry in sourced:
+            if entry["source"] in forgotten:
+                del entry["source"]
     return {"memories": memories}
 
 

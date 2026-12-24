@@ -39,7 +39,7 @@ DESCRIPTIVE_FIELDS = ("title", "tags", "path", "valid_from", "valid_until", "lin
 # Request fields Skink accepts but doesn't act on: provenance comes from the
 # app (CONTRACT.md), and a Skink store has no spaces.
 UNUSED_REQUEST_FIELDS = ("provenance_hint", "space")
-WITHHELD_ON_READ = ("scope", "access", "checksum", "tombstone", "tombstones", "protocol_version", exchange.LOCAL_STATE_KEY)
+WITHHELD_ON_READ = ("scope", "access", "checksum", "tombstone", "tombstones", "protocol_version", exchange.LOCAL_STATE_KEY, exchange.FORGOTTEN_KEY)
 RECALL_LIMIT_DEFAULT = 5
 RECALL_LIMIT_MAX = 10
 RECALL_CANDIDATES = 30
@@ -326,7 +326,7 @@ class _Store:
             revision = record.metadata.get(exchange.REVISION_META_KEY)
             if revision is not None:
                 memory["links"] = [*(fields.get("links") or []), *({"target": identifier, "rel": "supersedes", "rev": p} for p in revision["parents"])]
-        memory.update(identifier=identifier, rev=rev, body=record.content)
+        memory.update(identifier=identifier, rev=rev, body=record.content, **exchange._forgotten(record))
         if origin != self.origin:
             memory["origin"] = origin
         if record.status == "deleted" and record.deleted_at is not None:
