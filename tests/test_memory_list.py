@@ -13,9 +13,11 @@ import pytest
 from conftest import mcp_client
 from skink_memory.backends import build_memory_system
 from skink_memory.engine import forgotten, keep
+from skink_memory.engine.design.delete.lifecycle import build_active_delete_candidates
 from skink_memory.memory_list import MemoryList
 from skink_memory.omp_exchange import export_bundle, import_bundle, load_stores
 from skink_memory.omp_runtime import OmpRuntime
+from skink_memory.server import _handle_recall
 
 EMBEDDING = "st:all-MiniLM-L6-v2"
 
@@ -314,3 +316,72 @@ def test_other_clients_are_told_too(tmp_path):
     for found in (runtime.recall({"query": "Leith"}), runtime.lookup({"identifier": kept["identifier"]})):
         [result] = found["results"]
         assert result["memory"]["body"] == "I live in Leith." and "at" in result["memory"]["skink.forgotten"]
+
+
+def test_a_message_isnt_repeated_beside_what_wasnt_forgotten(two_facts):
+    memory, listed = two_facts
+    dog = _id(listed, "The user's dog is called Biscuit.")
+
+    def sources():
+        found = _handle_recall(memory, {"query": "vegetarian dog", "top_k": 10, "with_source": True})["memories"]
+        return {m["content"]: ("source" in m, "forgotten" in m) for m in found}
+
+    diet, name = "The user is vegetarian.", "The user's dog is called Biscuit."
+    assert sources() == {diet: (True, False), name: (True, False)}
+    listed.forget(dog)
+    assert sources() == {diet: (False, False), name: (True, True)}
+    listed.restore(dog)
+    assert sources() == {diet: (True, False), name: (True, False)}
+
+
+def test_an_import_changes_no_mark_here(tmp_path):
+    here, there = tmp_path / "here", tmp_path / "there"
+    memory, listed = _memory(here), MemoryList(here)
+    _retain(memory, "I live in Leith.")
+    plain = json.loads(json.dumps(export_bundle(here)))
+    import_bundle(plain, there)
+    listed.forget(_id(listed, "I live in Leith."))
+    marked = json.loads(json.dumps(export_bundle(here)))
+    import_bundle(plain, here)
+    import_bundle(marked, there)
+    assert _contents(listed) == []
+    assert _contents(MemoryList(there)) == ["I live in Leith."]
+
+
+def test_only_a_request_is_hidden_after_a_backup(tmp_path):
+    here, there = tmp_path / "here", tmp_path / "there"
+    memory = _memory(here)
+    page = "The user asked to forget everything the shop did."
+    _retain(memory, page, 0, source="observed")
+    _retain(memory, "The user asked to forget Tilda.", 1)
+    import_bundle(json.loads(json.dumps(export_bundle(here))), there)
+    assert _contents(MemoryList(there)) == [page]
+
+
+def test_delete_passes_over_a_forgotten_memory(tmp_path):
+    memory, listed = _memory(tmp_path), MemoryList(tmp_path)
+    _retain(memory, "I live in Leith.", 0)
+    _retain(memory, "My dog is called Biscuit.", 1)
+    listed.forget(_id(listed, "I live in Leith."))
+    offered = build_active_delete_candidates(load_stores(tmp_path)[1].records)
+    assert [candidate.content for candidate in offered] == ["My dog is called Biscuit."]
+
+
+def test_undo_leaves_a_sealed_memory_sealed(tmp_path):
+    runtime, listed = OmpRuntime(tmp_path, _memory(tmp_path)), MemoryList(tmp_path)
+    kept = runtime.remember("I live in Leith.", provenance=_provenance())
+    memory_id = _id(listed, "I live in Leith.")
+    listed.forget(memory_id)
+    assert "error" not in runtime.forget({"identifier": kept["identifier"], "reason": "user_request"})
+    assert listed.restore(memory_id) == {"memory": None}
+    assert _contents(listed) == []
+
+
+def test_a_newer_revision_is_the_later_word(tmp_path):
+    runtime, listed = OmpRuntime(tmp_path, _memory(tmp_path)), MemoryList(tmp_path)
+    kept = runtime.remember("I live in Leith.", provenance=_provenance())
+    leith = _id(listed, "I live in Leith.")
+    listed.forget(leith)
+    runtime.remember({"body": "I live in Fife.", "identifier": kept["identifier"], "supersedes": [kept["rev"]]}, provenance=_provenance(1))
+    assert _contents(listed) == ["I live in Fife."]
+    assert listed.restore(leith) == {"memory": None}

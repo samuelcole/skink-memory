@@ -5,6 +5,7 @@ from typing import Any, cast
 
 from skink_memory.engine.heams_api.api import MemoryEntry
 
+from ...forgotten import is_marked
 from ..storage_type import CanonicalMemoryRecord
 from .config import DeleteStrategyConfig, PlanningMode, SelectionMode
 from .models import (
@@ -35,7 +36,8 @@ def build_active_delete_candidates(
     return [
         DeleteCandidate(memory_id=record.id, content=record.content)
         for record in records
-        if record.status == "active"
+        # Skink: a forgotten one stays for recall, and isn't offered again.
+        if record.status == "active" and not is_marked(record)
     ]
 
 

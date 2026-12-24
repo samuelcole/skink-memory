@@ -12,7 +12,7 @@ import mcp.server.lowlevel
 import mcp.server.stdio
 import mcp.types as types
 from skink_memory.engine.heams_api.api import BaseMemorySystem
-from skink_memory.engine.forgotten import FORGOTTEN_META_KEY
+from skink_memory.engine.forgotten import FORGOTTEN_META_KEY, forgotten_messages
 from skink_memory.engine.keep import DERIVED_FROM_META_KEY
 
 from skink_memory.agent_maps import (
@@ -297,6 +297,14 @@ def _handle_recall(memory: MilaMemMemorySystem, arguments: dict[str, Any]):
         if score is not None:
             entry["score"] = float(score)
         memories.append(entry)
+    # One message can hold several memories. Beside one that isn't forgotten, it
+    # would repeat what is, with nothing to say so.
+    beside = [entry for entry in memories if "source" in entry and "forgotten" not in entry]
+    if beside:
+        forgotten = forgotten_messages(memory._load_canonical_store())
+        for entry in beside:
+            if entry["source"] in forgotten:
+                del entry["source"]
     return {"memories": memories}
 
 
