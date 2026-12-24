@@ -67,6 +67,7 @@ def is_request(record: CanonicalMemoryRecord) -> bool:
 
 
 def forgotten_messages(store: CanonicalMemoryStoreState) -> set[str]:
-    """The messages that forgotten memories were written from."""
+    """The messages that forgotten memories were written from. Also once a newer
+    memory has replaced one: the message still has the forgotten words."""
     sources = [record.metadata.get(DERIVED_FROM_META_KEY) for record in store.records if is_marked(record)]
     return {source["content"] for source in sources if isinstance(source, dict) and isinstance(source.get("content"), str)}

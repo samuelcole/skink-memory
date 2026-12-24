@@ -68,10 +68,12 @@ class ConsolidationLifecycle:
         selected_pending = pending_order[
             : runtime.config.consolidation.max_pending_per_run
         ]
-        deferred_pending = pending_order[
-            runtime.config.consolidation.max_pending_per_run :
-        ] + [i for i in canonical_store.pending_consolidation_ids if i in marked_ids]
         pending_ids = set(selected_pending)
+        deferred_pending = [
+            record_id
+            for record_id in canonical_store.pending_consolidation_ids
+            if record_id in marked_ids | active_ids and record_id not in pending_ids
+        ]
         canonical_store.pending_consolidation_ids = list(deferred_pending)
 
         if not pending_ids:
