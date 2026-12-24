@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import errno
+import json
 import os
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 
 import pytest
 from conftest import SERVER_COMMAND, mcp_client
 
 from skink_memory import cli
+from skink_memory.backends import DEFAULT_EMBEDDING, build_memory_system
 from skink_memory.one_writer import StorageInUse, only_writer
 
 
@@ -86,7 +89,7 @@ def test_a_server_still_loading_its_model_holds_nothing(tmp_path, monkeypatch):
         with only_writer(tmp_path, wait=0):  # as another server would
             raise KeyboardInterrupt
 
-    monkeypatch.setattr(cli, "build_memory_system", load)
+    monkeypatch.setattr(cli, "load_model", load)
     with pytest.raises(KeyboardInterrupt):
         cli.main(["--storage", str(tmp_path), "--llm", "none"])
 
@@ -97,6 +100,43 @@ def test_an_export_from_a_folder_that_is_not_there(tmp_path, capsys):
         cli.main(["export", "--storage", str(missing)])
     assert refused.value.code == 2 and "no memory storage" in capsys.readouterr().err
     assert not missing.exists()
+
+
+@pytest.mark.parametrize("llm", ["none", "client"])
+def test_a_server_that_waited_starts_from_what_the_last_one_left(tmp_path, monkeypatch, llm):
+    def say(memory, content, day):
+        provenance = {"source": "user_turn", "chat_id": "a", "at": f"2026-01-0{day}T00:00:00Z", "site": None, "fragment": None}
+        memory.retain(content, metadata={"skink/provenance": provenance})
+        memory.recall(query=content, top_k=5)
+
+    def vectors():
+        return json.loads(next(tmp_path.rglob("*embedding*.json")).read_text()).keys()
+
+    built = []
+    monkeypatch.setattr(cli, "build_memory_system", lambda *a, **k: built.append(1) or build_memory_system(*a, **k))
+    first = build_memory_system("milamem", storage_dir=tmp_path, llm="none", embedding=DEFAULT_EMBEDDING)
+    say(first, "I have a cat.", 1)
+    kept = set()
+
+    @contextmanager
+    def wait(storage):
+        # The second has loaded its model, and read nothing yet. The first
+        # saves once more, and ends.
+        assert not built
+        say(first, "I have a dog.", 2)
+        kept.update(vectors())
+        with only_writer(storage, wait=0):
+            yield
+
+    async def serve(memory, _maps):
+        say(memory, "I have a boat.", 3)
+        found = str(memory.recall(query="What do I have?", top_k=5))
+        assert all(f"I have a {thing}." in found for thing in ("cat", "dog", "boat")), found
+
+    monkeypatch.setattr(cli, "only_writer", wait)
+    monkeypatch.setattr(cli, "serve_stdio", serve)
+    cli.main(["--storage", str(tmp_path), "--llm", llm])
+    assert kept and kept < set(vectors())
 
 
 # Starts a server, saves something, and never says what its model thinks of it.

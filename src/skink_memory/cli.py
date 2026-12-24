@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 from skink_memory.agent_maps import AgentMapStore
-from skink_memory.backends import BACKENDS, DEFAULT_EMBEDDING, build_memory_system
+from skink_memory.backends import BACKENDS, DEFAULT_EMBEDDING, build_memory_system, load_model
 from skink_memory.importer import import_to_goose, import_to_milamem, read_facts
 from skink_memory.milamem_config import LLM_CHOICES, NONE_LLM
 from skink_memory.omp_exchange import BundleError, check_bundle, export_bundle, import_bundle, read_bundle, write_bundle_dir
@@ -47,12 +47,14 @@ def run_serve(argv: list[str]) -> None:
         parser.error("--surface omp requires --backend milamem")
     if args.surface == "omp" and args.llm != NONE_LLM:
         parser.error("--surface omp takes --llm none: --llm client needs the heams surface's MCP session")
-    memory = build_memory_system(
-        args.backend, storage_dir=args.storage, llm=args.llm, embedding=args.embedding
-    )
-    # Not while the embedding model loads, which can take a minute: a server
-    # whose app is gone notices only after that, and the next would wait for it.
+    # Before taking the folder, because it can take a minute: a server whose app
+    # is gone notices only after that, and the next would wait for it. All that's
+    # read from the store is read after, since another may have written meanwhile.
+    load_model(storage_dir=args.storage, llm=args.llm, embedding=args.embedding)
     with only_writer(args.storage):
+        memory = build_memory_system(
+            args.backend, storage_dir=args.storage, llm=args.llm, embedding=args.embedding
+        )
         if args.surface == "omp":
             asyncio.run(serve_omp_stdio(OmpRuntime(args.storage, memory)))
             return
