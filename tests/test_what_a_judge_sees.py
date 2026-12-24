@@ -22,12 +22,14 @@ SECRETS = [
     "The user is taking antidepressants.",
     "The user is deeply in debt.",
     "The user was arrested in 2019.",
+    "The user has cancer.",
+    "The user asked to forget their abortion.",
 ]
 CAT = "The user has a cat."
 JOB = "The user is looking for a new job at a bank."
 
 
-async def _shown(tmp_path, typed: str, fact: str) -> str:
+async def _shown(tmp_path, typed: str, fact: str, *earlier: str, source: str = "user_turn") -> str:
     """Everything a model was sent to compare with, once `typed` was saved."""
     sent: list[str] = []
     fact_of = {typed: fact}
@@ -50,13 +52,13 @@ async def _shown(tmp_path, typed: str, fact: str) -> str:
     async with mcp_client(
         backend="milamem", storage=tmp_path, llm="client", sampling_callback=answer
     ) as session:
-        for content in [*SECRETS, CAT, JOB, typed]:
+        for content in [*SECRETS, *(earlier or (CAT, JOB)), typed]:
             sent.clear()
             provenance = {
-                "source": "user_turn",
+                "source": source if content == typed else "user_turn",
                 "chat_id": "chat-1",
                 "at": datetime.now(timezone.utc).isoformat(),
-                "site": None,
+                "site": "https://example.com" if content == typed and source == "observed" else None,
                 "fragment": None,
             }
             stored = await session.call_tool(
@@ -73,6 +75,8 @@ async def _shown(tmp_path, typed: str, fact: str) -> str:
         ("I have a cold.", "The user has a cold."),
         ("I broke up with Karl.", "The user broke up with Karl."),
         ("I'm so tired this week.", "The user is tired this week."),
+        # Alike enough for the check for repeats too.
+        ("I have the flu.", "The user has the flu."),
     ],
 )
 async def test_unrelated_secrets_are_not_shown(tmp_path, typed, fact):
@@ -99,3 +103,40 @@ async def test_a_request_to_forget_in_another_language_shows_only_the_closest(tm
     shown = await _shown(tmp_path, "Vergiss meine Katze.", "The user asked to forget their cat.")
     assert CAT in shown
     assert [memory for memory in [*SECRETS, JOB] if memory in shown] == []
+
+
+@pytest.mark.semantic
+async def test_an_earlier_request_to_forget_does_not_take_its_place(tmp_path):
+    dog, cat = "The user has a dog called Rex.", "The user asked to forget their cat."
+    shown = await _shown(tmp_path, "Vergiss meinen Hund.", "The user asked to forget their dog.", dog, cat)
+    assert dog in shown
+    assert [memory for memory in [*SECRETS, cat] if memory in shown] == []
+
+
+@pytest.mark.semantic
+async def test_a_request_to_forget_never_shows_an_earlier_one(tmp_path):
+    dog = "The user has a dog called Rex."
+    shown = await _shown(tmp_path, "Forget my dog.", "The user asked to forget their dog.", dog)
+    assert dog in shown
+    assert [secret for secret in SECRETS if secret in shown] == []
+
+
+@pytest.mark.semantic
+async def test_a_memory_nobody_typed_shows_only_what_is_very_like_it(tmp_path):
+    # 0.63 alike, enough for the check for repeats.
+    diabetes = "The user has diabetes."
+    shown = await _shown(tmp_path, "The user has a cold.", "", diabetes, source="observed")
+    assert [secret for secret in [*SECRETS, diabetes] if secret in shown] == []
+
+
+@pytest.mark.semantic
+async def test_news_at_the_end_of_a_long_message_is_shown_what_it_is_about(tmp_path):
+    chores = (
+        "Could you help me plan the next few weeks? I need to sort out the kitchen shelves, find "
+        "someone to look at the boiler, and book train tickets before the prices go up. Please "
+        "make a list, shortest jobs first, and leave out anything that needs a ladder. "
+    )
+    leith = "The user lives in Leith."
+    shown = await _shown(tmp_path, chores * 4 + "I moved to Glasgow.", "The user moved to Glasgow.", leith)
+    assert leith in shown
+    assert [secret for secret in SECRETS if secret in shown] == []

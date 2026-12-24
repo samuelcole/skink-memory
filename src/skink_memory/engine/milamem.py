@@ -306,6 +306,14 @@ class MilaMemMemorySystem(BaseMemorySystem):
 
     _CANDIDATE_ID_METADATA_KEY = "_canonical_record_id"
 
+    def _likeness(
+        self, texts: list[str], records: list[CanonicalMemoryRecord]
+    ) -> list[float]:
+        """Skink: how alike each record is to whichever of `texts` is most like it."""
+        return self._dedup_strategy.likeness(
+            texts, [MemoryEntry(content=r.content, metadata=r.metadata) for r in records]
+        )
+
     def _candidate_records(
         self,
         content: str,

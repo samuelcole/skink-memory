@@ -22,13 +22,15 @@ NEWS_ABOUT_META_KEY = "skink/news_about"
 # Julie" and "Julie is going to Tom's party" are only 0.43 alike (SKK-532).
 ASK_FLOOR = 0.4
 ASK_AT_MOST = 20
-# A model is shown an earlier memory only if it's also this much like the user's
-# own words, or its new fact much like it: the model can be online. Facts nearly
-# all start "The user", which makes "The user has a cold" and "The user has HIV"
-# 0.6 alike; "I have a cold" isn't. The same floor the app gives recall. Words in
-# another language resemble nothing, so the second is for those (SKK-566).
+# A model is shown an earlier memory only if a sentence the user typed is also
+# this much like it, or the new fact very much: the model can be online. Facts
+# nearly all start "The user", which makes "The user has a cold" and "The user
+# has HIV" 0.6 alike; "I have a cold" isn't. The first is the floor the app gives
+# recall. The second is for other languages, which the embedder mostly can't
+# match with an English fact, and for memories nobody typed (SKK-566).
 TYPED_FLOOR = 0.25
 FACT_FLOOR = 0.65
+_SENTENCE_END = re.compile(r"(?<=[.!?。！？])\s*|\n+")
 
 # Sorting into three lists matters: asked only which notes are about the same
 # thing, a small local model says yes to nearly all of them.
@@ -86,6 +88,13 @@ def names_who_is_forgotten(new: str, earlier: list[str]) -> list[int]:
         for position, content in enumerate(earlier)
         if named.search(unicodedata.normalize("NFC", content))
     ]
+
+
+def sentences(typed: str) -> list[str]:
+    """The message, and each sentence of it: news at the end of a long message
+    is lost in the whole."""
+    parts = [part.strip() for part in _SENTENCE_END.split(typed)]
+    return [typed, *(part for part in parts if part and part != typed)]
 
 
 class SameThingVerdict(BaseModel):

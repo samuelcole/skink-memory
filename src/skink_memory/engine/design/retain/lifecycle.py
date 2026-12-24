@@ -67,6 +67,10 @@ class RetainRuntime(Protocol):
         now: datetime,
     ) -> CandidateResult: ...
 
+    def _likeness(
+        self, texts: list[str], records: list[CanonicalMemoryRecord]
+    ) -> list[float]: ...
+
     def _windowed_active_canonical_records(
         self,
         records: list[CanonicalMemoryRecord],
@@ -115,6 +119,34 @@ def _news_metadata(
         return metadata
     ids = [record.id for record in canonical_store.records if record.id in about]
     return {**metadata, same_thing.NEWS_ABOUT_META_KEY: ids}
+
+
+def _shown(
+    runtime: RetainRuntime,
+    new: CanonicalMemoryRecord,
+    message: str,
+    ranked: tuple[tuple[CanonicalMemoryRecord, float], ...],
+) -> set[str]:
+    """Skink: ids of the earlier memories a model may be shown, to compare them
+    with `new`. `ranked` holds the most similar ones."""
+    alike = {record.id for record, score in ranked if score >= same_thing.FACT_FLOOR}
+    if not ranked or not typed_by_user(new.metadata):
+        return alike
+    likeness = runtime._likeness(
+        same_thing.sentences(message), [record for record, _ in ranked]
+    )
+    typed = {
+        record.id
+        for (record, _), score in zip(ranked, likeness)
+        if score >= same_thing.TYPED_FLOOR
+    }
+    if not forgotten.is_request(new):
+        return alike | typed
+    # Requests resemble each other whatever they're about, and earlier ones can
+    # hold what the user least wants repeated. In another language a request may
+    # resemble nothing, so the closest of the others is shown as well.
+    others = [record.id for record, _ in ranked if not forgotten.is_request(record)]
+    return (typed & set(others)) | set(others[:1])
 
 
 class RetainLifecycle:
@@ -208,16 +240,6 @@ class RetainLifecycle:
             else CandidateResult(records=[], top_score=None)
             for memory in memories
         ]
-        # Skink: what resembles the message as it was typed.
-        like_typed = {
-            record.id
-            for record, score in (
-                runtime._candidate_records(content, dedup_records, now=now).ranked
-                if dedup_enabled
-                else ()
-            )
-            if score >= same_thing.TYPED_FLOOR
-        }
         if dedup_enabled:
             runtime._save_embedding_cache()
 
@@ -322,14 +344,7 @@ class RetainLifecycle:
                 )
             canonical_store.records.append(canonical_record)
 
-            # Skink: all that a model may be shown to compare this memory with.
-            shown = like_typed | {
-                record.id
-                for record, score in candidate_result.ranked
-                if score >= same_thing.FACT_FLOOR
-            }
-            if forgotten.is_request(canonical_record) and candidate_result.top_record:
-                shown.add(candidate_result.top_record.id)
+            shown = _shown(runtime, canonical_record, content, candidate_result.ranked)
 
             # judge_cluster (same one consolidate() uses) is the sole authority
             # on duplicate/conflict/unrelated once the floor is cleared.
