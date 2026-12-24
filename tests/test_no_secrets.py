@@ -118,7 +118,6 @@ def test_it_is_cut_out_however_it_is_written(told, message: str, listed: str, le
         ("Codes 4539 1488 6467 today.", ["4539 1488", "1488 6467"], "Codes … today."),
         ("One is !!@@, and again !!@@.", ["!!@@"], "One is …, and again …."),
         ("It's 9031, then 4417 and that's all.", ["4417", "9031"], "It's …, then … and that's all."),
-        ("My PIN is 9031. The room is 9031b.", ["9031"], "My PIN is …. The room is …."),
     ],
 )
 def test_ones_that_overlap_take_nothing_else(message: str, listed: list[str], left: str) -> None:
@@ -139,22 +138,22 @@ def test_a_fact_with_some_of_the_same_words_is_kept(told, message: str, fact: st
 
 
 @pytest.mark.parametrize(
-    ("message", "fact", "secret", "checked"),
+    ("message", "fact", "secrets"),
     [
-        ("My PIN is 9031, I like tea.", "The user likes tea.", "9031", True),
-        # What's listed isn't in the message, so a fact may still spell it out.
-        ("My PIN is nine zero three one.", "The user's PIN is nine zero three one.", "9031", False),
-        # The same digits are a flat's too: this one is about the card.
-        ("My card is 4539 1488. Flat 1488 is mine.", "The user's card ends in 1488.", "4539 1488", False),
-        ("It's 7Q9, on the 7Q9x door.", "The user's code is 7Q9x.", "7Q9", False),
+        ("I like tea.", "The user likes tea.", []),
+        ("My PIN is 9031, I like tea.", "The user likes tea.", ["9031"]),
+        ("My PIN is 9031.", "The user's PIN is nine zero three one.", ["9031"]),
+        ("My PIN is nine zero three one.", "The user's PIN is 9031.", ["nine zero three one"]),
+        ("My card is 4539 1488. Flat 1488 is mine.", "The user's card ends in 1488.", ["4539 1488"]),
     ],
 )
-def test_a_memory_that_may_still_have_one_is_not_checked(
-    told, message: str, fact: str, secret: str, checked: bool
+def test_what_is_left_of_a_message_that_had_one_is_not_checked(
+    told, message: str, fact: str, secrets: list[str]
 ) -> None:
-    kept, disk = told(message, [fact], [secret])
+    """It's kept, but no online model may have it."""
+    kept, disk = told(message, [fact], secrets)
     assert kept == [fact]
-    assert ('"skink/checked": true' in disk) == checked
+    assert ('"skink/checked": true' in disk) == (not secrets)
 
 
 def test_a_request_beside_one_is_kept(told) -> None:

@@ -22,8 +22,9 @@ TYPED_BY_USER = "user_turn"
 CUT = "…"
 # On a memory the model wrote from a message: the message, as the user typed it.
 DERIVED_FROM_META_KEY = "skink/derived_from"
-# On a memory from a message that a model looked for passwords in. One without
-# it, such as any from before this was done, is never for an online model.
+# On a memory from a message that a model looked for passwords in and found none.
+# One without it, such as any from before this was done, is never for an online
+# model. Cutting one out isn't enough: a fact can still spell it, or have a part.
 CHECKED_META_KEY = "skink/checked"
 # Set for one call: the model is an online one, so it's given only those.
 CHECKED_ONLY: ContextVar[bool] = ContextVar("checked_only", default=False)
@@ -87,15 +88,6 @@ class KeepVerdict(BaseModel):
                 rest += content[done:start] + CUT
             done = max(done, end)
         return rest + content[done:]
-
-    def in_doubt(self, content: str) -> bool:
-        """Whether a secret may be left in the facts: one isn't in the message as
-        listed ("4821" for "four eight two one"), or a fact has some of the
-        same digits, which may be the ones of a house."""
-        listed = [secret for secret in self.secrets if secret.strip()]
-        return any(not _places(content, secret) for secret in listed) or any(
-            _holds(fact, listed, "", shortest_part=1) for fact in self.facts
-        )
 
 
 class RulesVerdict(KeepVerdict):
@@ -175,9 +167,9 @@ def _plain(text: str) -> str:
 
 def _places(text: str, secret: str, shortest_part: int = 1) -> list[tuple[int, int]]:
     """Where a secret is in a text, whatever stands between its characters:
-    "4539-1488" for "4539 1488". Where it's part of a word, that whole word
-    counts, unless it's under `shortest_part` characters, or under four and also
-    there as a word of its own: "12" isn't in "128 Mill Street"."""
+    "4539-1488" for "4539 1488". It has to be a word of its own; if it's only
+    ever part of one, that whole word counts, unless it's under `shortest_part`
+    characters: "12" isn't in "128 Mill Street"."""
     if not _plain(secret):
         # Only signs, such as "!!@@": as it's written, or not at all.
         return [match.span() for match in re.finditer(re.escape(secret.strip()), text)]
@@ -194,7 +186,7 @@ def _places(text: str, secret: str, shortest_part: int = 1) -> list[tuple[int, i
             end += 1
         (alone if (start, end) == whole else inside).append((start, end))
         at = plain.find(secret, at + len(secret))
-    return alone + (inside if len(secret) >= (4 if alone else shortest_part) else [])
+    return alone or (inside if len(secret) >= shortest_part else [])
 
 
 def _joined(one: str, other: str) -> bool:
@@ -203,7 +195,7 @@ def _joined(one: str, other: str) -> bool:
     return all(c.isalnum() and (c.isascii() or c.isdigit()) for c in (one, other))
 
 
-def _holds(fact: str, secrets: list[str], rest: str, shortest_part: int = 4) -> bool:
+def _holds(fact: str, secrets: list[str], rest: str) -> bool:
     """Whether a fact has a secret in it, or some of its digits: "ending in
     6467". Not digits that are also in the `rest` of the message."""
     others = set(map(_plain, rest.split()))
@@ -213,7 +205,7 @@ def _holds(fact: str, secrets: list[str], rest: str, shortest_part: int = 4) -> 
         if len(word) >= 3 and any(c.isdigit() for c in word) and word not in others
     }
     return any(
-        _places(fact, secret, shortest_part) or any(word in _plain(secret) for word in digits)
+        _places(fact, secret, 4) or any(word in _plain(secret) for word in digits)
         for secret in secrets
         if secret.strip()
     )

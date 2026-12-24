@@ -230,7 +230,6 @@ class RetainLifecycle:
         )
         # Skink: from here on nothing sees a password or a card number the model
         # found, and nothing stores one (SKK-577).
-        in_doubt = judged is not None and judged.in_doubt(content)
         if judged is not None and judged.secrets:
             content = judged.cleaned(content)
         unjudged = isinstance(judged, RulesVerdict) and judged.unjudged
@@ -350,7 +349,7 @@ class RetainLifecycle:
             record.id for record in known if any(runtime._is_duplicate(m, [record]) for m in memories)
         }
         model_answers = not isinstance(judged, RulesVerdict)
-        checked = judged is not None and model_answers and not in_doubt
+        checked = judged is not None and model_answers and not judged.secrets
         unchecked = {
             record.id
             for record in canonical_store.records
