@@ -6,6 +6,7 @@ from typing import Any, Literal, NamedTuple, Protocol
 from ... import consolidation, forgotten, same_thing
 from ...keep import (
     ASKED_TO_FORGET,
+    CUT,
     DERIVED_FROM_META_KEY,
     KeepJudgeConfig,
     RulesVerdict,
@@ -386,6 +387,7 @@ class RetainLifecycle:
                     any(runtime._is_duplicate(memory, [record]) for memory in memories)
                     # The same message, which the model may write up differently.
                     or not any(requests)
+                    and content != CUT
                     and (record.metadata.get(DERIVED_FROM_META_KEY) or {}).get("content") == content
                 )
             ]

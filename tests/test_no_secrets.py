@@ -83,10 +83,57 @@ def test_a_message_with_nothing_else_is_no_memory(told) -> None:
     assert "9031" not in disk
 
 
-def test_one_written_differently_takes_the_whole_message_out(told) -> None:
-    kept, disk = told("My PIN is 90 31, I'm Sam.", ["The user is Sam."], ["9031"])
+@pytest.mark.parametrize(
+    ("message", "listed", "left"),
+    [
+        ("My PIN is 90 31, I'm Sam.", "9031", "My PIN is …, I'm Sam."),
+        ("My PIN is ９０３１, I'm Sam.", "9031", "My PIN is …, I'm Sam."),
+        ("Card 4539-1488-0343-6467, I'm Sam.", "4539 1488 0343 6467", "Card …, I'm Sam."),
+        ("The password is Plum!, I'm Sam.", "plum!", "The password is …!, I'm Sam."),
+        ("It's café-9, I'm Sam.", "cafe\u0301-9", "It's …, I'm Sam."),
+        ("暗証番号はsakura22です。I'm Sam.", "sakura22", "暗証番号は…です。I'm Sam."),
+        # A word of its own, not every place its characters are.
+        ("I'm Sam at 128 Mill Street, code 12.", "12", "I'm Sam at 128 Mill Street, code …."),
+        # The model listed only a part.
+        ("The password is tangerine42, I'm Sam.", "tangerine", "The password is …, I'm Sam."),
+        # The message doesn't have it: only the facts are left.
+        ("My PIN is nine zero three one, I'm Sam.", "9031", "The user is Sam."),
+    ],
+)
+def test_it_is_cut_out_however_it_is_written(told, message: str, listed: str, left: str) -> None:
+    kept, disk = told(message, ["The user is Sam."], [listed])
     assert kept == ["The user is Sam."]
-    assert "90 31" not in disk
+    assert left in disk and message not in disk
+
+
+@pytest.mark.parametrize(
+    ("message", "fact", "secret"),
+    [
+        ("Rob goes to summer camp. It's Summer2024!", "The user's son goes to summer camp.", "Summer2024!"),
+        ("I like blue cars. It's blue-sky-mountain.", "The user likes blue cars.", "blue-sky-mountain"),
+        ("I start at Leeds in 2025. It's pass2025.", "The user starts at Leeds in 2025.", "pass2025"),
+        ("I live at 128 Oak Road, code 12.", "The user lives at 128 Oak Road.", "12"),
+    ],
+)
+def test_a_fact_with_some_of_the_same_words_is_kept(told, message: str, fact: str, secret: str) -> None:
+    assert told(message, [fact], [secret])[0] == [fact]
+
+
+def test_a_request_beside_one_is_kept(told) -> None:
+    kept, _ = told("Forget Karl. My card is 4539-1488-0343-6467.", [], ["4539 1488 0343 6467"])
+    assert kept == [f"{ASKED}Karl."]
+
+
+def test_two_messages_with_nothing_left_are_not_one_message(told, monkeypatch) -> None:
+    """Typing the same message again takes a mark off; another one doesn't."""
+    monkeypatch.setattr(
+        recall_strategies, "embed_texts", lambda model, texts: [[1.0, 0.0] for _ in texts]
+    )
+    monkeypatch.setattr(KeepVerdict, "cleaned", lambda self, content: keep.CUT)
+    told("Karl has a boat.", ["Karl has a boat."], ["x1"])
+    told("Forget Karl.", [f"{ASKED}Karl."], [])
+    _, disk = told("I'm forty.", ["The user is forty."], ["x2"])
+    assert "skink/forgotten" in disk
 
 
 @pytest.mark.parametrize("theirs", [[f"{ASKED}their wifi password."], []])

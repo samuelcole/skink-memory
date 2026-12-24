@@ -89,6 +89,10 @@ MemoryEventLedger = MutableSequence["MemoryOperationEvent"]
 MemoryEventTarget = MemoryEventSink | MemoryEventLedger
 
 
+# How a retain that failed answers, before the reason.
+FAILED_TO_RETAIN = "Failed to retain memory: "
+
+
 @dataclass(slots=True)
 class MemoryOperationResult:
     value: Any
@@ -379,9 +383,9 @@ class BaseMemorySystem(ABC):
             payload=payload,
             operation=lambda: self._retain_impl(content, input_metadata),
             on_error=lambda exc: MemoryOperationResult(
-                value=f"Failed to retain memory: {exc}",
+                value=f"{FAILED_TO_RETAIN}{exc}",
                 result={
-                    "message": f"Failed to retain memory: {exc}",
+                    "message": f"{FAILED_TO_RETAIN}{exc}",
                     "write_count": 0,
                 },
                 error=str(exc),

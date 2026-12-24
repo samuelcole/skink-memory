@@ -9,6 +9,7 @@ decide. Either way, the message stays in the raw store, so nothing is erased.
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -16,6 +17,8 @@ from pydantic import BaseModel, Field
 from .model_calls import completion
 
 TYPED_BY_USER = "user_turn"
+# Where a password or a card number was.
+CUT = "…"
 # On a memory the model wrote from a message: the message, as the user typed it.
 DERIVED_FROM_META_KEY = "skink/derived_from"
 
@@ -67,12 +70,14 @@ class KeepVerdict(BaseModel):
     )
 
     def cleaned(self, content: str) -> str:
-        """The message as it may be stored: without the secrets."""
-        for secret in sorted(filter(_plain, self.secrets), key=len, reverse=True):
-            content = content.replace(secret, "…")
-        # Written another way than the message has it, so it can't be cut out.
-        found = any(_plain(secret) in _plain(content) for secret in self.secrets if _plain(secret))
-        return "…" if found else content
+        """The message as it may be stored: without the secrets. One that isn't
+        in it as listed can't be cut out, so then only the facts are left."""
+        found = [_places(content, secret) for secret in self.secrets if _plain(secret)]
+        if not all(found):
+            return " ".join(self.facts) or CUT
+        for start, end in sorted({place for places in found for place in places}, reverse=True):
+            content = content[:start] + CUT + content[end:]
+        return content
 
 
 class RulesVerdict(KeepVerdict):
@@ -109,10 +114,11 @@ def judge_keep(content: str, config: KeepJudgeConfig) -> KeepVerdict:
             update={"keep": True, "facts": _distinct(_requests_to_forget(content)[0])}
         )
     if verdict.secrets:
-        facts = [fact for fact in verdict.facts if not _holds(fact, verdict.secrets)]
+        rest = verdict.model_copy(update={"facts": []}).cleaned(content)
+        facts = [fact for fact in verdict.facts if not _holds(fact, verdict.secrets, rest)]
         # With no fact left, the message itself would become the memory.
         verdict = verdict.model_copy(update={"keep": bool(facts), "facts": facts})
-        content = verdict.cleaned(content)
+        content = rest
     requests, nothing_else = _requests_to_forget(content)
     if not requests:
         return verdict
@@ -128,20 +134,62 @@ def judge_keep(content: str, config: KeepJudgeConfig) -> KeepVerdict:
     return verdict.model_copy(update={"keep": True, "facts": _distinct([*facts, *requests])})
 
 
+def _letters(text: str) -> list[tuple[str, int]]:
+    """The letters and digits of a text, each with its place in it. Case, accents
+    and full-width digits are evened out."""
+    return [
+        (letter, place)
+        for place, character in enumerate(text)
+        for letter in unicodedata.normalize("NFKD", character).casefold()
+        if letter.isalnum()
+    ]
+
+
 def _plain(text: str) -> str:
-    return "".join(character for character in text.casefold() if character.isalnum())
+    return "".join(letter for letter, _ in _letters(text))
 
 
-def _holds(fact: str, secrets: list[str]) -> bool:
-    """Whether a fact has a secret in it, or a piece of one: "ending in 6467"."""
-    words = [word for word in map(_plain, fact.split()) if len(word) >= _PIECE]
+def _places(text: str, secret: str, shortest_part: int = 1) -> list[tuple[int, int]]:
+    """Where a secret is in a text, whatever stands between its characters:
+    "4539-1488" for "4539 1488". It has to be a word of its own; if it's only
+    ever part of one, that whole word counts, unless it's under `shortest_part`
+    characters: "12" isn't in "128 Mill Street"."""
+    letters, secret = _letters(text), _plain(secret)
+    plain = "".join(letter for letter, _ in letters)
+    alone, inside = [], []
+    at = plain.find(secret)
+    while at >= 0:
+        start, end = letters[at][1], letters[at + len(secret) - 1][1] + 1
+        whole = start, end
+        while start > 0 and _joined(text[start - 1], text[start]):
+            start -= 1
+        while end < len(text) and _joined(text[end - 1], text[end]):
+            end += 1
+        (alone if (start, end) == whole else inside).append((start, end))
+        at = plain.find(secret, at + len(secret))
+    return alone or (inside if len(secret) >= shortest_part else [])
+
+
+def _joined(one: str, other: str) -> bool:
+    """Whether two neighbors are in one word. Japanese has no spaces, so a
+    password can touch the word after it."""
+    return all(c.isalnum() and (c.isascii() or c.isdigit()) for c in (one, other))
+
+
+def _holds(fact: str, secrets: list[str], rest: str) -> bool:
+    """Whether a fact has a secret in it, or some of its digits: "ending in
+    6467". Not digits that are also in the `rest` of the message."""
+    others = set(map(_plain, rest.split()))
+    digits = {
+        word
+        for word in map(_plain, fact.split())
+        if len(word) >= 3 and any(c.isdigit() for c in word) and word not in others
+    }
     return any(
-        secret in _plain(fact) or any(word in secret for word in words)
-        for secret in filter(None, map(_plain, secrets))
+        _places(fact, secret, 4) or any(word in _plain(secret) for word in digits)
+        for secret in secrets
+        if _plain(secret)
     )
-
-
-_PIECE = 4
 
 
 def _verdict(content: str, config: KeepJudgeConfig) -> KeepVerdict:
