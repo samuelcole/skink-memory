@@ -13,6 +13,7 @@ import mcp.server.stdio
 import mcp.types as types
 from skink_memory.engine.heams_api.api import BaseMemorySystem
 from skink_memory.engine.forgotten import FORGOTTEN_META_KEY, forgotten_messages
+from skink_memory.engine.design.retain.lifecycle import NOT_JUDGED
 from skink_memory.engine.keep import DERIVED_FROM_META_KEY
 
 from skink_memory.agent_maps import (
@@ -243,8 +244,9 @@ def build_server(
             if reason is not None:
                 return _error(reason)
             metadata = {PROVENANCE_META_KEY: provenance}
-            await write(lambda: memory.retain(content=arguments["content"], metadata=metadata))
-            return {"stored": True}
+            said = await write(lambda: memory.retain(content=arguments["content"], metadata=metadata))
+            # The client may ask again, once its model can answer.
+            return {"stored": False, "reason": NOT_JUDGED} if said == NOT_JUDGED else {"stored": True}
         if name == "recall":
             return await _in_thread(lambda: _handle_recall(memory, arguments))
         if name == "delete":

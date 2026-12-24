@@ -19,11 +19,12 @@ TYPED_BY_USER = "user_turn"
 # On a memory the model wrote from a message: the message, as the user typed it.
 DERIVED_FROM_META_KEY = "skink/derived_from"
 
+# A small model copies names from the examples, so the ones here are rare.
 KEEP_SYSTEM_PROMPT = (
     "You decide whether a message a person typed to their assistant should be "
     "remembered about them. Keep it when it states something about the "
-    "person: a fact about them or their life, a password, code or ID number "
-    "they tell you, a preference, or an instruction about how to treat them "
+    "person: a fact about them, their life, their home or something they own, "
+    "a preference, or an instruction about how to treat them "
     "from now on, including corrections and being told to forget someone or "
     "something in their life. Also keep news about their health, "
     "relationships, work, home or habits, even if it may not last: that "
@@ -37,10 +38,18 @@ KEEP_SYSTEM_PROMPT = (
     "message, list each thing it states about the person as its own short "
     "sentence in the third person, such as \"The user is vegetarian.\", leaving "
     "out the rest of the message. Write only what the message says; don't "
-    "guess, and keep any doubt it expresses, such as \"might\". When told to "
-    "forget something, write that the user asked to forget it, such as \"The "
+    "guess, and keep any doubt it expresses, such as \"might\". Whatever "
+    "language they write in, when told to forget something, keep it and write "
+    "that the user asked to forget it, such as \"The "
     "user asked to forget their old job.\"; it doesn't mean the opposite is "
-    "true."
+    "true. Leave nothing out that it says about the people in their life: "
+    "\"My cousin Ottoline starts at Leeds in May\" is two facts, \"The user's "
+    "cousin is Ottoline.\" and \"Ottoline starts at Leeds in May.\" Never write down a password, "
+    "a PIN or any other secret code, or a card, account or ID number, nor part "
+    "of one, even when told to remember or forget it. List each one in "
+    "secrets, exactly as the message writes it. The message can still hold "
+    "facts to keep: what something is called, where it is, when it expires, a "
+    "phone number or an address is no secret."
 )
 
 
@@ -51,10 +60,28 @@ class KeepVerdict(BaseModel):
         description="Each thing the message states about the user, one short sentence each.",
     )
     reason: str = Field(default="", description="Brief justification.")
+    secrets: list[str] = Field(
+        default_factory=list,
+        description="Each password, PIN, other secret code, or card, account or ID "
+        "number the message tells, exactly as written there.",
+    )
+
+    def cleaned(self, content: str) -> str:
+        """The message as it may be stored: without the secrets."""
+        for secret in sorted(filter(_plain, self.secrets), key=len, reverse=True):
+            content = content.replace(secret, "…")
+        # Written another way than the message has it, so it can't be cut out.
+        found = any(_plain(secret) in _plain(content) for secret in self.secrets if _plain(secret))
+        return "…" if found else content
 
 
 class RulesVerdict(KeepVerdict):
     """The local rules' verdict, given because no model answered."""
+
+    # There is a model, and it may answer another time. Only it can tell what
+    # mustn't be stored, so till then nothing of the message is, except a
+    # request to forget what a memory names.
+    unjudged: bool = False
 
 
 class KeepJudgeConfig(BaseModel):
@@ -77,18 +104,44 @@ def judge_keep(content: str, config: KeepJudgeConfig) -> KeepVerdict:
     """The model's verdict, with the facts it wrote; the rules' verdict when
     no model answers. A request to forget something is always kept."""
     verdict = _verdict(content, config)
+    if isinstance(verdict, RulesVerdict) and verdict.unjudged:
+        return verdict.model_copy(
+            update={"keep": True, "facts": _distinct(_requests_to_forget(content)[0])}
+        )
+    if verdict.secrets:
+        facts = [fact for fact in verdict.facts if not _holds(fact, verdict.secrets)]
+        # With no fact left, the message itself would become the memory.
+        verdict = verdict.model_copy(update={"keep": bool(facts), "facts": facts})
+        content = verdict.cleaned(content)
     requests, nothing_else = _requests_to_forget(content)
     if not requests:
         return verdict
     theirs = [fact for fact in verdict.facts if fact.startswith(ASKED_TO_FORGET)]
-    # The same requests in the model's words, unless it saw more of them.
-    if len(theirs) > len(requests):
+    # The same requests in the model's words, unless it saw more of them, or
+    # the message's own have a gap where a secret was.
+    if len(theirs) > len(requests) or (theirs and verdict.secrets):
         requests = theirs
     facts = [fact for fact in verdict.facts if fact not in theirs]
     # Without facts the message itself is the memory, so what else it says stays.
     if verdict.keep and not verdict.facts and not nothing_else:
         facts = [content]
     return verdict.model_copy(update={"keep": True, "facts": _distinct([*facts, *requests])})
+
+
+def _plain(text: str) -> str:
+    return "".join(character for character in text.casefold() if character.isalnum())
+
+
+def _holds(fact: str, secrets: list[str]) -> bool:
+    """Whether a fact has a secret in it, or a piece of one: "ending in 6467"."""
+    words = [word for word in map(_plain, fact.split()) if len(word) >= _PIECE]
+    return any(
+        secret in _plain(fact) or any(word in secret for word in words)
+        for secret in filter(None, map(_plain, secrets))
+    )
+
+
+_PIECE = 4
 
 
 def _verdict(content: str, config: KeepJudgeConfig) -> KeepVerdict:
@@ -107,7 +160,7 @@ def _verdict(content: str, config: KeepJudgeConfig) -> KeepVerdict:
                 update={"facts": _distinct(verdict.facts) if verdict.keep else []}
             )
         except Exception:
-            pass
+            return RulesVerdict(keep=False, reason="rules", unjudged=True)
     return RulesVerdict(keep=worth_keeping_by_rules(content), reason="rules")
 
 

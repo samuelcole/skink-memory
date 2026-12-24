@@ -130,17 +130,25 @@ async def test_without_a_model_rules_decide(tmp_path, text, kept):
     assert _raw(tmp_path) == [text]
 
 
-async def test_rules_decide_when_the_model_fails(tmp_path):
+async def test_nothing_is_stored_until_the_model_answers(tmp_path):
+    """It could hold a password, and only the model can tell (SKK-577)."""
+    answers = False
+
     async def broken(params):
         if "KeepVerdict" in (params.systemPrompt or ""):
-            return _reply("I think so, yes!")
+            return _reply('{"keep": true}' if answers else "I think so, yes!")
         return _reply(json.dumps({"relationship": "unrelated"}))
 
     async with mcp_client(
         backend="milamem", storage=tmp_path, llm="client", sampling_callback=Model(broken, judges_keep=True)
     ) as session:
-        await _retain(session, "thanks!")
-        await _retain(session, FACT)
+        first = await _retain(session, FACT)
+        assert first.structuredContent["stored"] is False
+        assert "Not judged yet" in first.structuredContent["reason"]
+        assert _records(tmp_path) == {}
+        assert FACT not in "".join(p.read_text() for p in tmp_path.rglob("*.json"))
+        answers = True
+        assert (await _retain(session, FACT)).structuredContent == {"stored": True}
 
     assert set(_records(tmp_path)) == {FACT}
 

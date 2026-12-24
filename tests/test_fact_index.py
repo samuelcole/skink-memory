@@ -123,7 +123,7 @@ async def test_a_memory_kept_as_typed_has_no_separate_source(tmp_path):
 
 async def test_without_a_model_the_message_is_kept_as_typed(tmp_path):
     typed = "I'm vegetarian and I live in Leith."
-    async with mcp_client(backend="milamem", storage=tmp_path, llm="client") as session:
+    async with mcp_client(backend="milamem", storage=tmp_path, llm="none") as session:
         await _retain(session, typed)
 
     assert set(_by_content(tmp_path)) == {typed}

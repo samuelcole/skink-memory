@@ -205,13 +205,11 @@ def test_a_model_that_just_failed_is_not_asked_again(
     assert memory.asked == []
 
 
-def test_a_model_that_did_not_judge_the_message_is_not_asked_again(
+def test_without_a_model_none_is_asked_what_it_is_news_about(
     memory: Memory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(model_calls, "_client_completer", None)
-    memory.engine._retain_lifecycle.keep_judge = KeepJudgeConfig(
-        enabled=True, llm_model=model_calls.CLIENT_MODEL
-    )
+    memory.engine._retain_lifecycle.keep_judge = KeepJudgeConfig(enabled=True)
     memory.say("feeling sick", 1)
     memory.say("over their cold", 8)
     assert set(memory.records()) == {"feeling sick", "over their cold"}

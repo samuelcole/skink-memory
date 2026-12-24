@@ -142,14 +142,12 @@ async def test_a_near_duplicate_retain_asks_the_clients_model(tmp_path):
     assert records[FIRST]["superseded_by"] == records[SECOND]["id"]
 
 
-async def test_without_a_model_a_retain_is_stored_as_typed(tmp_path):
+async def test_a_client_without_a_model_is_told_nothing_was_stored(tmp_path):
     async with mcp_client(backend="milamem", storage=tmp_path, llm="client") as session:
-        assert not (await _retain(session, FIRST)).isError
-        assert not (await _retain(session, SECOND)).isError
+        said = await _retain(session, FIRST)
 
-    records = _records(tmp_path)
-    assert records[FIRST]["status"] == "active"
-    assert records[SECOND]["status"] == "active"
+    assert not said.isError and said.structuredContent["stored"] is False
+    assert not (tmp_path / "canonical.json").exists()
 
 
 async def test_a_model_that_fails_leaves_the_retain_stored_as_typed(tmp_path):

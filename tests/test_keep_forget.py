@@ -146,10 +146,8 @@ def test_a_fact_the_model_wrote_is_never_lost(model, message, fact, what) -> Non
         "Forget my old address (I moved to Leith).",
     ],
 )
-@pytest.mark.parametrize("fails", [True, False])
-def test_without_the_models_facts_the_message_stays_whole(model, message, fails) -> None:
-    config = model(None) if fails else model({"keep": True})
-    assert judge_keep(message, config).facts == [
+def test_without_the_models_facts_the_message_stays_whole(model, message) -> None:
+    assert judge_keep(message, model({"keep": True})).facts == [
         message, "The user asked to forget their old address.",
     ]
 
