@@ -104,8 +104,8 @@ def test_an_export_from_a_folder_that_is_not_there(tmp_path, capsys):
 
 @pytest.mark.parametrize("llm", ["none", "client"])
 def test_a_server_that_waited_starts_from_what_the_last_one_left(tmp_path, monkeypatch, llm):
-    def say(memory, content, day):
-        provenance = {"source": "user_turn", "chat_id": "a", "at": f"2026-01-0{day}T00:00:00Z", "site": None, "fragment": None}
+    def say(memory, content, day, source="user_turn"):
+        provenance = {"source": source, "chat_id": "a", "at": f"2026-01-0{day}T00:00:00Z", "site": None, "fragment": None}
         memory.retain(content, metadata={"skink/provenance": provenance})
         memory.recall(query=content, top_k=5)
 
@@ -129,7 +129,8 @@ def test_a_server_that_waited_starts_from_what_the_last_one_left(tmp_path, monke
             yield
 
     async def serve(memory, _maps):
-        say(memory, "I have a boat.", 3)
+        # Not typed, so it's stored though no model answers here.
+        say(memory, "I have a boat.", 3, source="conversation")
         found = str(memory.recall(query="What do I have?", top_k=5))
         assert all(f"I have a {thing}." in found for thing in ("cat", "dog", "boat")), found
 

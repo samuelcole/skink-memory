@@ -13,7 +13,15 @@ import mcp.server.stdio
 import mcp.types as types
 from skink_memory.engine.heams_api.api import BaseMemorySystem
 from skink_memory.engine.forgotten import FORGOTTEN_META_KEY, forgotten_messages
-from skink_memory.engine.keep import DERIVED_FROM_META_KEY
+from skink_memory.engine.design.retain.lifecycle import NOT_JUDGED
+from skink_memory.engine.heams_api.base import FAILED_TO_RETAIN
+from skink_memory.engine.keep import (
+    CHECKED_META_KEY,
+    CHECKED_ONLY,
+    DERIVED_FROM_META_KEY,
+    KeepJudgeConfig,
+    tells_no_secret,
+)
 
 from skink_memory.agent_maps import (
     MAX_BODY_CHARS,
@@ -50,13 +58,19 @@ def _bounded_string(field: str) -> dict[str, Any]:
     return {"type": "string", "minLength": minimum, "maxLength": maximum}
 
 
+_CHECKED_ONLY = {
+    "type": "boolean",
+    "description": "Leave out memories that no model has looked for passwords in. "
+    "For every online model.",
+}
+
 TOOLS = [
     types.Tool(
         name="retain",
         description="Save a memory, carrying the caller's provenance.",
         inputSchema={
             "type": "object",
-            "properties": {"content": _bounded_string("content")},
+            "properties": {"content": _bounded_string("content"), "checked_only": _CHECKED_ONLY},
             "required": ["content"],
             "additionalProperties": False,
         },
@@ -74,6 +88,7 @@ TOOLS = [
                     "description": "Also return, with each memory written from a "
                     "message, that message as the user typed it.",
                 },
+                "checked_only": _CHECKED_ONLY,
             },
             "required": ["query"],
             "additionalProperties": False,
@@ -84,7 +99,7 @@ TOOLS = [
         description="Delete memories matching a query.",
         inputSchema={
             "type": "object",
-            "properties": {"query": _bounded_string("query")},
+            "properties": {"query": _bounded_string("query"), "checked_only": _CHECKED_ONLY},
             "required": ["query"],
             "additionalProperties": False,
         },
@@ -159,7 +174,8 @@ LIST_TOOLS = [
     _app_tool(
         "memory_edit",
         "Replace one memory's words, carrying the app's provenance.",
-        {"id": _MEMORY_ID, "content": _bounded_string("content")},
+        {"id": _MEMORY_ID, "content": _bounded_string("content"), "checked_only": _CHECKED_ONLY},
+        optional=("checked_only",),
     ),
     _app_tool("memory_forget", "Forget one memory.", {"id": _MEMORY_ID}),
     _app_tool("memory_restore", "Take back forgetting one memory.", {"id": _MEMORY_ID}),
@@ -190,6 +206,8 @@ def _parse_rendered_entry(rendered: str, *, with_source: bool = False) -> dict[s
         entry["source"] = derived_from["content"]
     if FORGOTTEN_META_KEY in metadata:
         entry["forgotten"] = True
+    if CHECKED_META_KEY in metadata:
+        entry["checked"] = True
     return entry
 
 
@@ -238,12 +256,19 @@ def build_server(
     async def call_tool(name: str, arguments: dict[str, Any]):
         if client_model is not None:
             client_model.bind(server.request_context.session)
+        # Each call runs in a copy of this context, so it's set for this one alone.
+        CHECKED_ONLY.set(arguments.get("checked_only") is True)
         if name == "retain":
             provenance, reason = _retain_provenance(server)
             if reason is not None:
                 return _error(reason)
             metadata = {PROVENANCE_META_KEY: provenance}
-            await write(lambda: memory.retain(content=arguments["content"], metadata=metadata))
+            said = await write(lambda: memory.retain(content=arguments["content"], metadata=metadata))
+            # The client may ask again, once its model can answer.
+            if said == NOT_JUDGED:
+                return {"stored": False, "reason": NOT_JUDGED}
+            if said.startswith(FAILED_TO_RETAIN):
+                return {"stored": False, "reason": "The memory couldn't be saved."}
             return {"stored": True}
         if name == "recall":
             return await _in_thread(lambda: _handle_recall(memory, arguments))
@@ -268,7 +293,12 @@ def build_server(
                 reason = "a memory needs some words"
             if reason is not None:
                 return _error(reason)
-            return await write(lambda: listed.edit(arguments["id"], content, provenance))
+            judge = getattr(memory.config, "keep_judge", KeepJudgeConfig())
+            return await write(
+                lambda: listed.edit(
+                    arguments["id"], content, provenance, lambda words: tells_no_secret(words, judge)
+                )
+            )
         if name == "memory_forget":
             return await write(lambda: listed.forget(arguments["id"]))
         if name == "memory_restore":

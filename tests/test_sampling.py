@@ -18,6 +18,11 @@ import anyio
 import mcp.types as types
 
 from conftest import mcp_client
+from mcp.shared.memory import create_connected_server_and_client_session
+from skink_memory.agent_maps import AgentMapStore
+from skink_memory.backends import DEFAULT_EMBEDDING, engine_config
+from skink_memory.engine.milamem import MilaMemMemorySystem
+from skink_memory.server import build_server
 
 FIRST = "My favourite colour is green."
 SECOND = "My favorite color is green."
@@ -142,14 +147,26 @@ async def test_a_near_duplicate_retain_asks_the_clients_model(tmp_path):
     assert records[FIRST]["superseded_by"] == records[SECOND]["id"]
 
 
-async def test_without_a_model_a_retain_is_stored_as_typed(tmp_path):
+async def test_a_client_without_a_model_is_told_nothing_was_stored(tmp_path):
     async with mcp_client(backend="milamem", storage=tmp_path, llm="client") as session:
-        assert not (await _retain(session, FIRST)).isError
-        assert not (await _retain(session, SECOND)).isError
+        said = await _retain(session, FIRST)
 
-    records = _records(tmp_path)
-    assert records[FIRST]["status"] == "active"
-    assert records[SECOND]["status"] == "active"
+    assert not said.isError and said.structuredContent["stored"] is False
+    assert not (tmp_path / "canonical.json").exists()
+
+
+async def test_a_save_that_failed_is_not_called_stored(tmp_path, monkeypatch):
+    def fail(*args, **kwargs):
+        raise RuntimeError("the embedding model is missing")
+
+    monkeypatch.setattr(MilaMemMemorySystem, "_retain_impl", fail)
+    config = engine_config(llm="none", embedding=DEFAULT_EMBEDDING)
+    memory = MilaMemMemorySystem(config=config, storage_dir=tmp_path)
+    server = build_server(memory, AgentMapStore(tmp_path))
+    async with create_connected_server_and_client_session(server) as session:
+        said = await _retain(session, FIRST)
+
+    assert said.structuredContent == {"stored": False, "reason": "The memory couldn't be saved."}
 
 
 async def test_a_model_that_fails_leaves_the_retain_stored_as_typed(tmp_path):

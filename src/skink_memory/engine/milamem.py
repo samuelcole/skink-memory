@@ -69,7 +69,7 @@ from .recall_strategies import (
     build_recall_strategy,
 )
 from .temporal import parse_temporal_timestamp
-from .keep import KeepJudgeConfig
+from .keep import CHECKED_META_KEY, CHECKED_ONLY, KeepJudgeConfig
 
 STATE_SCHEMA_VERSION = 1
 
@@ -520,7 +520,12 @@ class MilaMemMemorySystem(BaseMemorySystem):
         outcome = self._recall_lifecycle.run(
             self,
             query,
-            self._load_canonical_store().records,
+            [
+                record
+                for record in self._load_canonical_store().records
+                # Skink: an online model is given only these.
+                if not CHECKED_ONLY.get() or CHECKED_META_KEY in record.metadata
+            ],
             top_k=top_k,
         )
         if not outcome.entries:

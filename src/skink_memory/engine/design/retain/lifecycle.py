@@ -6,6 +6,9 @@ from typing import Any, Literal, NamedTuple, Protocol
 from ... import consolidation, forgotten, same_thing
 from ...keep import (
     ASKED_TO_FORGET,
+    CHECKED_META_KEY,
+    CHECKED_ONLY,
+    CUT,
     DERIVED_FROM_META_KEY,
     KeepJudgeConfig,
     RulesVerdict,
@@ -15,6 +18,7 @@ from ...keep import (
 from ...temporal import resolve_temporal_metadata, said_at
 from ..canonical_helpers import (
     _apply_verdict,
+    _normalized_text,
     _untrusted_kind,
     _next_sequence,
     VerdictOutcome,
@@ -50,6 +54,10 @@ class RetainOutcome:
     temporal_result: dict[str, Any] = field(default_factory=dict)
     superseded_ids: list[str] = field(default_factory=list)
     consolidation_reason: str | None = None
+
+
+# What a retain answers when the client should ask again later.
+NOT_JUDGED = "Not judged yet: no model answered."
 
 
 class RetainRuntime(Protocol):
@@ -220,6 +228,30 @@ class RetainLifecycle:
             if self.keep_judge.enabled and typed_by_user(metadata)
             else None
         )
+        # Skink: from here on nothing sees a password or a card number the model
+        # found, and nothing stores one (SKK-577).
+        if judged is not None and judged.secrets:
+            content = judged.cleaned(content)
+        unjudged = isinstance(judged, RulesVerdict) and judged.unjudged
+        if unjudged:
+            # Without a model only a request that names someone does anything.
+            earlier = [
+                record.content
+                for record in runtime._load_canonical_store().records
+                if record.status == "active"
+            ]
+            named = [fact for fact in judged.facts if same_thing.names_who_is_forgotten(fact, earlier)]
+            if not named:
+                return RetainOutcome(
+                    message=NOT_JUDGED,
+                    status="skipped",
+                    raw_write_count=0,
+                    canonical_write_count=0,
+                    stored_raw_count=len(runtime._load_raw_store().records),
+                    stored_canonical_count=len(earlier),
+                )
+            judged = judged.model_copy(update={"facts": named})
+            content = " ".join(named)
         # A kept message becomes the facts the model wrote from it, each a
         # memory of its own pointing back to the message; without facts, the
         # message itself is the memory.
@@ -317,6 +349,12 @@ class RetainLifecycle:
             record.id for record in known if any(runtime._is_duplicate(m, [record]) for m in memories)
         }
         model_answers = not isinstance(judged, RulesVerdict)
+        checked = judged is not None and model_answers and not judged.secrets
+        unchecked = {
+            record.id
+            for record in canonical_store.records
+            if CHECKED_META_KEY not in record.metadata
+        }
 
         def shown_with(index: int) -> set[str]:
             """Skink: ids of all that a model may be shown to compare with
@@ -332,7 +370,7 @@ class RetainLifecycle:
                 likeness = runtime._likeness([memories[index].removeprefix(ASKED_TO_FORGET)], alike)
                 if max(likeness) >= same_thing.NAMED_FLOOR:
                     shown.add(alike[likeness.index(max(likeness))].id)
-            return shown
+            return shown - unchecked if CHECKED_ONLY.get() else shown
 
         def ask_about(
             index: int, shown: set[str], superseded_ids: list[str]
@@ -348,6 +386,21 @@ class RetainLifecycle:
 
         # Skink: said again, a memory is the newest thing the user said.
         said_again = False
+        if checked:
+            # And it has been checked now. Its old message hasn't.
+            judged_as = {_normalized_text(memory): memory for memory in memories}
+            for position, record in enumerate(canonical_store.records):
+                words = judged_as.get(_normalized_text(record.content))
+                if record.id in repeated_ids & unchecked and words is not None:
+                    metadata = {**record.metadata, CHECKED_META_KEY: True}
+                    metadata.pop(DERIVED_FROM_META_KEY, None)
+                    if facts:
+                        metadata[DERIVED_FROM_META_KEY] = {"content": content}
+                    canonical_store.records[position] = record.model_copy(
+                        update={"content": words, "metadata": metadata}
+                    )
+                    unchecked.remove(record.id)
+                    said_again = True
         if typed_by_user(raw_record.metadata):
             # And no longer forgotten, whoever said it first.
             again = [
@@ -358,13 +411,16 @@ class RetainLifecycle:
                     any(runtime._is_duplicate(memory, [record]) for memory in memories)
                     # The same message, which the model may write up differently.
                     or not any(requests)
+                    and content != CUT
                     and (record.metadata.get(DERIVED_FROM_META_KEY) or {}).get("content") == content
                 )
             ]
             said_again = bool(forgotten.clear(canonical_store, again))
             for position, record in enumerate(canonical_store.records):
-                if record.id in repeated_ids and said_at(raw_record.metadata) > said_at(
-                    record.metadata
+                said, before = said_at(raw_record.metadata), said_at(record.metadata)
+                # The same time: a request kept before a model could judge it.
+                if record.id in repeated_ids and (
+                    said > before or (said == before and forgotten.is_request(record))
                 ):
                     provenance = raw_record.metadata["skink/provenance"]
                     metadata = {**record.metadata, "skink/provenance": provenance}
@@ -393,7 +449,11 @@ class RetainLifecycle:
         if not projected:
             if said_again:
                 runtime._save_canonical_store(canonical_store)
-            return raw_only("Memory already exists; skipping duplicate canonical projection.")
+            return raw_only(
+                NOT_JUDGED
+                if unjudged
+                else "Memory already exists; skipping duplicate canonical projection."
+            )
 
         superseded_ids: list[str] = []
         consolidation_reason: str | None = None
@@ -410,6 +470,9 @@ class RetainLifecycle:
                         },
                     }
                 )
+            if checked:
+                metadata = {**canonical_record.metadata, CHECKED_META_KEY: True}
+                canonical_record = canonical_record.model_copy(update={"metadata": metadata})
             canonical_store.records.append(canonical_record)
 
             shown = shown_with(index)
@@ -493,7 +556,7 @@ class RetainLifecycle:
         runtime._save_canonical_store(canonical_store)
 
         return RetainOutcome(
-            message="Successfully saved to memory.",
+            message=NOT_JUDGED if unjudged else "Successfully saved to memory.",
             status="success",
             raw_write_count=1,
             canonical_write_count=len(projected),
