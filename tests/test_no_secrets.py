@@ -116,6 +116,7 @@ def test_it_is_cut_out_however_it_is_written(told, message: str, listed: str, le
     [
         ("Card 4539 1488 6467 ok, thanks.", ["4539 1488 6467", "6467"], "Card … ok, thanks."),
         ("Codes 4539 1488 6467 today.", ["4539 1488", "1488 6467"], "Codes … today."),
+        ("One is !!@@, and again !!@@.", ["!!@@"], "One is …, and again …."),
         ("It's 9031, then 4417 and that's all.", ["4417", "9031"], "It's …, then … and that's all."),
     ],
 )

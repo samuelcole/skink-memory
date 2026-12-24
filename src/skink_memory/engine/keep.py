@@ -171,8 +171,7 @@ def _places(text: str, secret: str, shortest_part: int = 1) -> list[tuple[int, i
     characters: "12" isn't in "128 Mill Street"."""
     if not _plain(secret):
         # Only signs, such as "!!@@": as it's written, or not at all.
-        sign, at = secret.strip(), text.find(secret.strip())
-        return [(at, at + len(sign))] if at >= 0 else []
+        return [match.span() for match in re.finditer(re.escape(secret.strip()), text)]
     letters, secret = _letters(text), _plain(secret)
     plain = "".join(letter for letter, _ in letters)
     alone, inside = [], []
