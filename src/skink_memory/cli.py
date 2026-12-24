@@ -9,11 +9,12 @@ import sys
 from pathlib import Path
 
 from skink_memory.agent_maps import AgentMapStore
-from skink_memory.backends import BACKENDS, DEFAULT_EMBEDDING, build_memory_system
+from skink_memory.backends import BACKENDS, DEFAULT_EMBEDDING, build_memory_system, load_model
 from skink_memory.importer import import_to_goose, import_to_milamem, read_facts
 from skink_memory.milamem_config import LLM_CHOICES, NONE_LLM
-from skink_memory.omp_exchange import BundleError, export_bundle, import_bundle, read_bundle, write_bundle_dir
+from skink_memory.omp_exchange import BundleError, check_bundle, export_bundle, import_bundle, read_bundle, write_bundle_dir
 from skink_memory.omp_runtime import CAPABILITIES, OmpRuntime
+from skink_memory.one_writer import StorageInUse, only_writer
 from skink_memory.server import serve_omp_stdio, serve_stdio
 
 
@@ -46,13 +47,18 @@ def run_serve(argv: list[str]) -> None:
         parser.error("--surface omp requires --backend milamem")
     if args.surface == "omp" and args.llm != NONE_LLM:
         parser.error("--surface omp takes --llm none: --llm client needs the heams surface's MCP session")
-    memory = build_memory_system(
-        args.backend, storage_dir=args.storage, llm=args.llm, embedding=args.embedding
-    )
-    if args.surface == "omp":
-        asyncio.run(serve_omp_stdio(OmpRuntime(args.storage, memory)))
-        return
-    asyncio.run(serve_stdio(memory, AgentMapStore(args.storage)))
+    # Before taking the folder, because it can take a minute: a server whose app
+    # is gone notices only after that, and the next would wait for it. All that's
+    # read from the store is read after, since another may have written meanwhile.
+    load_model(storage_dir=args.storage, llm=args.llm, embedding=args.embedding)
+    with only_writer(args.storage):
+        memory = build_memory_system(
+            args.backend, storage_dir=args.storage, llm=args.llm, embedding=args.embedding
+        )
+        if args.surface == "omp":
+            asyncio.run(serve_omp_stdio(OmpRuntime(args.storage, memory)))
+            return
+        asyncio.run(serve_stdio(memory, AgentMapStore(args.storage)))
 
 
 def _export_parser() -> argparse.ArgumentParser:
@@ -65,8 +71,12 @@ def _export_parser() -> argparse.ArgumentParser:
 
 
 def run_export(argv: list[str]) -> None:
-    args = _export_parser().parse_args(argv)
-    export = export_bundle(args.storage)
+    parser = _export_parser()
+    args = parser.parse_args(argv)
+    if not args.storage.is_dir():
+        parser.error(f"there is no memory storage at {args.storage}")
+    with only_writer(args.storage):
+        export = export_bundle(args.storage)
     if args.bundle is not None:
         write_bundle_dir(export, args.bundle)
         return
@@ -84,7 +94,10 @@ def run_import(argv: list[str]) -> None:
         if args.to != "milamem" or args.storage is None:
             parser.error("--format omp requires --to milamem and --storage")
         try:
-            receipt = import_bundle(read_bundle(args.facts_file), args.storage, embedding=args.embedding)
+            bundle = read_bundle(args.facts_file)
+            check_bundle(bundle)  # a refused one leaves no storage behind
+            with only_writer(args.storage):
+                receipt = import_bundle(bundle, args.storage, embedding=args.embedding)
         except BundleError as error:
             parser.error(f"not an OMP bundle: {error}")
         for entry in receipt:
@@ -98,11 +111,19 @@ def run_import(argv: list[str]) -> None:
     else:
         if args.storage is None:
             parser.error("--to milamem requires --storage")
-        import_to_milamem(facts, args.storage, llm=args.llm, embedding=args.embedding)
+        with only_writer(args.storage):
+            import_to_milamem(facts, args.storage, llm=args.llm, embedding=args.embedding)
 
 
 def main(argv: list[str] | None = None) -> None:
     argv = sys.argv[1:] if argv is None else argv
+    try:
+        _run(argv)
+    except StorageInUse as error:
+        sys.exit(f"skink-memory: {error}")
+
+
+def _run(argv: list[str]) -> None:
     if argv and argv[0] == "import":
         run_import(argv[1:])
     elif argv and argv[0] == "export":
