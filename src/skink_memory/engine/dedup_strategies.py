@@ -72,6 +72,11 @@ class BaseDedupStrategy(ABC):
     ) -> list[MemoryEntry]:
         """Return up to `top_k` entries most likely to relate to `content`."""
 
+    def likeness(self, texts: list[str], entries: list[MemoryEntry]) -> list[float]:
+        """Skink: for each entry, its similarity to the most similar of `texts`.
+        Zero where the strategy has no such scale, so nothing counts as alike."""
+        return [0.0] * len(entries)
+
 
 class BM25DedupStrategy(BaseDedupStrategy):
     """Thin wrapper around the existing BM25 helper; behavior-preserving."""
@@ -122,6 +127,14 @@ class SemanticDedupStrategy(BaseDedupStrategy):
                 self.embedding_cache.set(key, vector)
 
         return [np.array(self.embedding_cache.get(key)) for key in keys]
+
+    def likeness(self, texts: list[str], entries: list[MemoryEntry]) -> list[float]:
+        # Not through the cache: the parts of a message are never stored.
+        vectors = [np.array(v) for v in recall_strategies.embed_texts(self.embed_model, texts)]
+        return [
+            max(recall_strategies.cosine_similarity(vector, entry) for vector in vectors)
+            for entry in self._resolve_entry_vectors(entries)
+        ]
 
     def candidates(
         self,

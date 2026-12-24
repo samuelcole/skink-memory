@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 from ... import consolidation
-from ...forgotten import is_marked
+from ...forgotten import is_marked, is_request
 from ..canonical_helpers import (
     _active_canonical_records,
     _apply_anchor_verdict,
@@ -55,9 +55,14 @@ class ConsolidationLifecycle:
         canonical_store = runtime._load_canonical_store()
         # Skink: merged with another memory, a forgotten one would lose its mark
         # or pass it on. It keeps its place in the queue, for when the mark goes.
+        # A request to forget would replace what it names, so it's never judged.
         active_records = _active_canonical_records(canonical_store.records)
         marked_ids = {record.id for record in active_records if is_marked(record)}
-        active_records = [r for r in active_records if r.id not in marked_ids]
+        active_records = [
+            record
+            for record in active_records
+            if record.id not in marked_ids and not is_request(record)
+        ]
         active_ids = {record.id for record in active_records}
         pending_order = [
             record_id
