@@ -12,7 +12,7 @@ import mcp.server.lowlevel
 import mcp.server.stdio
 import mcp.types as types
 from skink_memory.engine.heams_api.api import BaseMemorySystem
-from skink_memory.engine.forgotten import FORGOTTEN_META_KEY, forgotten_messages
+from skink_memory.engine.forgotten import FORGOTTEN_META_KEY, forgotten_messages, says_request
 from skink_memory.engine.design.retain.lifecycle import (
     NOT_JUDGED,
     NOT_JUDGED_BUT_FORGOT,
@@ -191,7 +191,12 @@ LIST_TOOLS = [
         {"id": _MEMORY_ID, "content": _bounded_string("content"), "checked_only": _CHECKED_ONLY},
         optional=("checked_only",),
     ),
-    _app_tool("memory_forget", "Forget one memory.", {"id": _MEMORY_ID}),
+    _app_tool(
+        "memory_forget",
+        "Forget one memory, and keep that the user asked, with their reason.",
+        {"id": _MEMORY_ID, "reason": {"type": "string", "maxLength": 300}, "checked_only": _CHECKED_ONLY},
+        optional=("reason", "checked_only"),
+    ),
     _app_tool("memory_restore", "Take back forgetting one memory.", {"id": _MEMORY_ID}),
 ]
 
@@ -220,6 +225,8 @@ def _parse_rendered_entry(rendered: str, *, with_source: bool = False) -> dict[s
         entry["source"] = derived_from["content"]
     if FORGOTTEN_META_KEY in metadata:
         entry["forgotten"] = True
+    if says_request(str(parsed["content"]), metadata):
+        entry["forget_request"] = True
     if CHECKED_META_KEY in metadata:
         entry["checked"] = True
     return entry
@@ -321,7 +328,10 @@ def build_server(
                 )
             )
         if name == "memory_forget":
-            return await write(lambda: listed.forget(arguments["id"]))
+            judge = getattr(memory.config, "keep_judge", KeepJudgeConfig())
+            return await write(
+                lambda: listed.forget(arguments["id"], arguments.get("reason", ""), lambda words: tells_no_secret(words, judge))
+            )
         if name == "memory_restore":
             return await write(lambda: listed.restore(arguments["id"]))
         if name.startswith("map_"):

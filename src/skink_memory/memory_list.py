@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -101,20 +102,70 @@ class MemoryList:
         store.save()
         return {"memory": _view(_find(store, new_id))}
 
-    def forget(self, memory_id: str) -> dict[str, Any]:
+    def forget(
+        self, memory_id: str, reason: str = "", tells_no_secret: Callable[[str], bool] = lambda reason: False
+    ) -> dict[str, Any]:
+        """The memory is forgotten first, and saved so. A model can take long to
+        look for passwords in the reason, and it's kept only once one has found
+        none. Until then it's nowhere on disk."""
         store = _Store(self.storage_dir)
         record = _find(store, memory_id)
         if record is None or not _shown(store, record):
             return {"forgotten": False}
         forgotten.mark(store.canonical, [memory_id])
+        # Forgetting is only the newest thing said about something, so this is
+        # kept like a typed "Forget ...". It has the memory's words, so an
+        # online model gets it only if it gets the memory.
+        said = {"source": "user_turn", "chat_id": "memory-list", "at": datetime.now(timezone.utc).isoformat(), "site": None, "fragment": None}
+        checked = {CHECKED_META_KEY: True} if CHECKED_META_KEY in record.metadata else {}
+        request_id = uuid.uuid4().hex
+        store.append(
+            request_id,
+            forgotten.request_for(record.content),
+            {**checked, PROVENANCE_META_KEY: said, NEWS_ABOUT_META_KEY: [memory_id]},
+        )
         store.save()
-        return {"forgotten": True}
+        reason = " ".join(reason.split())
+        if not reason:
+            return {"forgotten": True}
+        # It can repeat the memory's words, so the same goes for it as for an edit.
+        may_ask = CHECKED_META_KEY in record.metadata or not CHECKED_ONLY.get()
+        return {"forgotten": True, "reason_kept": may_ask and self._keep_reason(request_id, reason, tells_no_secret)}
+
+    def _keep_reason(self, request_id: str, reason: str, tells_no_secret: Callable[[str], bool]) -> bool:
+        try:
+            if not tells_no_secret(reason):
+                return False
+            # Read again: it may have been taken back meanwhile.
+            store = _Store(self.storage_dir)
+            request = _find(store, request_id)
+            if request is None or request.status != "active" or store.sealed(request):
+                return False
+            # Not in the raw store: nothing there could take it away again.
+            store._replace(request, metadata={**request.metadata, forgotten.REASON_META_KEY: reason})
+            store.save()
+            return True
+        except Exception:  # it's forgotten all the same
+            return False
 
     def restore(self, memory_id: str) -> dict[str, Any]:
         store = _Store(self.storage_dir)
         record = _find(store, memory_id)
-        if record is None or store.sealed(record) or not forgotten.restore(store.canonical, memory_id):
+        if record is None or store.sealed(record):
             return {"memory": None}
+        # What `forget` said goes too, also once typing the memory again has
+        # taken the mark off. What the person typed themselves stays.
+        requests = [
+            request
+            for request in store.canonical.records
+            if request.status == "active"
+            and (request.metadata.get(PROVENANCE_META_KEY) or {}).get("chat_id") == "memory-list"
+            and request.metadata.get(NEWS_ABOUT_META_KEY) == [memory_id]
+        ]
+        if not forgotten.restore(store.canonical, memory_id) and not (requests and record.status == "active"):
+            return {"memory": None}
+        for request in requests:
+            store.seal(request, datetime.now(timezone.utc).timestamp())
         store.save()
         return {"memory": _view(_find(store, memory_id))}
 

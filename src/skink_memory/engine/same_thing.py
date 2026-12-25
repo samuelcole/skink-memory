@@ -80,7 +80,20 @@ def names_who_is_forgotten(new: str, earlier: list[str]) -> list[int]:
     The model can miss one, and a plan that names them can be too unlike the
     request for it to be asked (SKK-532). Only a name counts, so one with a
     capital, matched as written: "it" is in too many memories, and "Rose" isn't
-    "rose". A hyphen is part of a name: "Ann" isn't "Mary-Ann"."""
+    "rose". A hyphen is part of a name: "Ann" isn't "Mary-Ann". Beside another
+    word with a capital it can be part of a longer name, which
+    `may_name_who_is_forgotten` gives instead."""
+    return [position for position, alone in _named(new, earlier) if alone]
+
+
+def may_name_who_is_forgotten(new: str, earlier: list[str]) -> list[int]:
+    """Positions in `earlier` with that name only beside another word with a
+    capital: "Ann Smith" may be who `new` means by "Ann", and "Ann Arbor"
+    isn't. Only a model can tell (`judge_same_name`)."""
+    return [position for position, alone in _named(new, earlier) if not alone]
+
+
+def _named(new: str, earlier: list[str]) -> list[tuple[int, bool]]:
     request = _ASKED_TO_FORGET.fullmatch(unicodedata.normalize("NFC", new).strip())
     if request is None:
         return []
@@ -89,11 +102,57 @@ def names_who_is_forgotten(new: str, earlier: list[str]) -> list[int]:
     if name == name.lower():
         return []
     named = re.compile(rf"(?<![\w-]){re.escape(name)}(?![\w-])")
-    return [
-        position
-        for position, content in enumerate(earlier)
-        if named.search(unicodedata.normalize("NFC", content))
-    ]
+    found = []
+    for position, content in enumerate(earlier):
+        content = unicodedata.normalize("NFC", content)
+        alone = [not _beside_a_capital(content, match) for match in named.finditer(content)]
+        if alone:
+            found.append((position, any(alone)))
+    return found
+
+
+def _beside_a_capital(content: str, match: re.Match[str]) -> bool:
+    # Not across a full stop: "Ann Arbor. Ann likes tea." has Ann on her own.
+    before = re.search(r"(\w)[\w'’-]*\s+$", content[: match.start()])
+    after = re.match(r"\s+(\w)", content[match.end() :])
+    return any(word is not None and word[1].isupper() for word in (before, after))
+
+
+SAME_NAME_PROMPT = (
+    "The user asked to forget a person or a thing. You get its name, as they "
+    "wrote it, and notes that have that name beside other words. Say for each "
+    "note what the longer name in it is, and then list the numbers of the "
+    "notes in which the name is who or what the user meant.\n"
+    "- A person's full name is the same person: 'Karl' and 'Karl Weber', "
+    "'Karl' and 'Uncle Karl'.\n"
+    "- A town, a company, a book or another thing that only has the name in it "
+    "is something else: 'Karl' and 'Karl Marx Avenue', 'Paris' and 'Paris "
+    "Hilton'.\n"
+    "- The same note can have both. It counts if one of them is meant."
+)
+
+
+class SameNameVerdict(BaseModel):
+    longer_names: list[str] = Field(description="For each note, the longer name in it and what it is.")
+    same: list[int]
+
+
+def judge_same_name(llm_model: str, new: str, earlier: list[str]) -> list[int]:
+    """Positions in `earlier` whose longer name is who `new` asks to forget.
+    Raises when no model answers."""
+    listing = "\n".join(f"{number}. {content}" for number, content in enumerate(earlier, 1))
+    recall_strategies._ensure_thread_event_loop()
+    response = model_calls.completion(
+        model=llm_model,
+        messages=[
+            {"role": "system", "content": SAME_NAME_PROMPT},
+            {"role": "user", "content": f"REQUEST: {new}\nNOTES:\n{listing}"},
+        ],
+        response_format=SameNameVerdict,
+        allow_running_loop=True,
+    )
+    verdict = SameNameVerdict.model_validate_json(response.choices[0].message.content)
+    return sorted({n - 1 for n in verdict.same if 1 <= n <= len(earlier)})
 
 
 def sentences(typed: str) -> list[str]:

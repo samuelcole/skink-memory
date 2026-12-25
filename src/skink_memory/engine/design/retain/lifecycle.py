@@ -111,18 +111,21 @@ class RetainRuntime(Protocol):
 
 def _named_by(
     canonical_store: CanonicalMemoryStoreState, request: CanonicalMemoryRecord
-) -> set[str]:
+) -> tuple[set[str], list[CanonicalMemoryRecord]]:
     """Ids of the active memories that name whoever `request` asks to forget,
-    leaving out what its own message says."""
+    leaving out what its own message says, and the memories where the name may
+    be part of a longer one."""
     others = [
         record
         for record in canonical_store.records
         if record.status == "active" and record.sequence != request.sequence
     ]
-    named = same_thing.names_who_is_forgotten(
-        request.content, [record.content for record in others]
-    )
-    return {others[i].id for i in named}
+    contents = [record.content for record in others]
+    named = same_thing.names_who_is_forgotten(request.content, contents)
+    perhaps = same_thing.may_name_who_is_forgotten(request.content, contents)
+    return {others[i].id for i in named}, [
+        others[i] for i in perhaps if not forgotten.is_request(others[i])
+    ]
 
 
 def _news_metadata(
@@ -241,7 +244,8 @@ class RetainLifecycle:
         if position is None:
             return ask
         new = canonical_store.records[position]
-        about = _not_since(canonical_store, _named_by(canonical_store, new), new)
+        named, perhaps = _named_by(canonical_store, new)
+        about = _not_since(canonical_store, named, new)
         kept = _not_since(canonical_store, {record.id for record in alike}, new)
         alike = [record for record in alike if record.id in kept]
         if ask and alike:
@@ -260,6 +264,25 @@ class RetainLifecycle:
             except Exception:
                 # Fail open, as above: unlinked, it ranks by its own score.
                 ask = False
+        # "Ann Arbor" isn't Ann. No model is shown what's forgotten already.
+        still = _not_since(canonical_store, {record.id for record in perhaps} - about, new)
+        perhaps = [
+            record
+            for record in perhaps
+            if record.id in still
+            and not forgotten.is_marked(record)
+            and (CHECKED_META_KEY in record.metadata or not CHECKED_ONLY.get())
+        ][-same_thing.ASK_AT_MOST :]
+        if ask and perhaps:
+            try:
+                same = same_thing.judge_same_name(
+                    runtime.config.consolidation.llm_model,
+                    new.content,
+                    [record.content for record in perhaps],
+                )
+                about |= {perhaps[i].id for i in same}
+            except Exception:
+                ask = False  # left as they were: hidden, nobody would know why
         record = canonical_store.records[position]
         canonical_store.records[position] = record.model_copy(
             update={"metadata": _news_metadata(canonical_store, record.metadata, about)}

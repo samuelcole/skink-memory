@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Collection
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from .keep import ASKED_TO_FORGET, DERIVED_FROM_META_KEY, typed_by_user
 from .temporal import parse_temporal_timestamp
@@ -24,6 +24,9 @@ if TYPE_CHECKING:
 FORGOTTEN_META_KEY = "skink/forgotten"
 # {"at": when the person took that back, ISO 8601}
 RESTORED_META_KEY = "skink/restored"
+# On a request made in the person's list: why, in their own words. Kept beside
+# its content, because a small model says it aloud when it isn't asked.
+REASON_META_KEY = "skink/forget_reason"
 
 
 def is_marked(record: CanonicalMemoryRecord) -> bool:
@@ -78,14 +81,23 @@ def is_request(record: CanonicalMemoryRecord) -> bool:
     """Whether it says what the user asked to forget. A page can hold the same
     words, and a memory of a page stays in view. An imported one is a request
     unless it says it came from somewhere else: hiding is the safe mistake."""
-    if not record.content.startswith(ASKED_TO_FORGET):
+    return says_request(record.content, record.metadata)
+
+
+def says_request(content: str, metadata: dict[str, Any]) -> bool:
+    if not content.startswith(ASKED_TO_FORGET):
         return False
-    provenance = record.metadata.get("skink/provenance")
+    provenance = metadata.get("skink/provenance")
     if not isinstance(provenance, dict) or provenance.get("source") != "import":
-        return typed_by_user(record.metadata)
-    arrived = (record.metadata.get("skink/omp") or {}).get("object") or {}
+        return typed_by_user(metadata)
+    arrived = (metadata.get("skink/omp") or {}).get("object") or {}
     claimed = arrived.get("skink.provenance")
     return not isinstance(claimed, dict) or claimed.get("source") not in ("observed", "inferred", "conversation")
+
+
+def request_for(content: str) -> str:
+    """What typing "Forget that ..." about a memory would have been saved as."""
+    return f"{ASKED_TO_FORGET}that {'the ' + content[4:] if content.startswith('The ') else content}"
 
 
 def forgotten_messages(store: CanonicalMemoryStoreState) -> set[str]:
