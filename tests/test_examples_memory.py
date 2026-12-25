@@ -77,6 +77,9 @@ def test_restore_after_the_numbers_have_moved(tmp_path):
         "restore",
         "list",
         "remember What time is it?",
+        "remember My dog is called Biscuit.",
+        "remember Forget what I said about Biscuit.",
+        "recall What is Biscuit?",
     ) == [
         "Nothing has been forgotten since you started.",
         "Use a number from the last `list`.",
@@ -89,4 +92,7 @@ def test_restore_after_the_numbers_have_moved(tmp_path):
         "Restored.",
         "1. I play the cello.\n2. I like tea.\n3. I have a dog.",
         "Not kept: that doesn't say anything about you.",
+        "Remembered.",
+        "Remembered.",
+        "I have a dog.\n(Left out, marked as forgotten: 1)",
     ]

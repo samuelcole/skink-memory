@@ -23,8 +23,11 @@ def test_the_program_in_the_readme_saves_and_finds(tmp_path):
         assert placeholder in program
         program = program.replace(f'"{placeholder}"', repr(str(real)))
     copied = tmp_path / "copied.py"
-    copied.write_text(program, encoding="utf-8")
-
-    done = subprocess.run([sys.executable, copied], capture_output=True, text=True, timeout=300, env=os.environ)
-    assert done.returncode == 0, done.stderr
-    assert done.stdout == "I live in Lisbon.\n"
+    said = '"I live in Lisbon."'
+    assert said in program
+    # Neither the forgotten memory nor the request that repeats it is printed.
+    for typed, printed in ((said, "I live in Lisbon.\n"), ('"Forget what I said about Lisbon."', "")):
+        copied.write_text(program.replace(said, typed), encoding="utf-8")
+        done = subprocess.run([sys.executable, copied], capture_output=True, text=True, timeout=300, env=os.environ)
+        assert done.returncode == 0, done.stderr
+        assert done.stdout == printed

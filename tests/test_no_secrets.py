@@ -18,6 +18,8 @@ from skink_memory.engine import keep, recall_strategies
 from skink_memory.engine.design.retain.lifecycle import NOT_JUDGED, NOT_JUDGED_BUT_FORGOT, TOO_LATE
 from skink_memory.engine.keep import KeepJudgeConfig, KeepVerdict
 from skink_memory.engine.milamem import MilaMemConfig, MilaMemMemorySystem
+from skink_memory.memory_list import MemoryList
+from skink_memory.omp_runtime import _Store
 
 ASKED = "The user asked to forget "
 
@@ -404,3 +406,24 @@ async def test_what_the_service_answers_about_a_late_message(tmp_path) -> None:
         assert await said(5, "Forget Karl.") == {"stored": False, "reason": NOT_JUDGED_BUT_FORGOT, "forgot": True}
         assert await said(6, "I like rye.") == {"stored": False, "reason": NOT_JUDGED}
         assert await listed() == set()
+
+
+def test_an_online_model_isnt_asked_about_a_reason_that_can_repeat_an_unchecked_memory(tmp_path):
+    listed, asked = MemoryList(tmp_path), []
+    store = _Store(tmp_path)
+    for number, checked in enumerate(({}, {keep.CHECKED_META_KEY: True}, {})):
+        store.append(str(number), f"The user's PIN is 903{number}.", checked)
+    store.save()
+
+    def fine(words):
+        return not asked.append(words)
+
+    token = keep.CHECKED_ONLY.set(True)
+    try:
+        assert listed.forget("0", "9030 is old", fine) == {"forgotten": True, "reason_kept": False}
+        assert listed.forget("1", "it changed", fine) == {"forgotten": True, "reason_kept": True}
+    finally:
+        keep.CHECKED_ONLY.reset(token)
+    listed.forget("2", "9032 is old", fine)
+    assert asked == ["it changed", "9032 is old"]
+    assert "9030 is old" not in "".join(path.read_text() for path in tmp_path.rglob("*.json"))

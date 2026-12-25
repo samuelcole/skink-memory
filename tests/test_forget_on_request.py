@@ -94,6 +94,62 @@ def test_someone_named_is_marked_without_a_model(
     assert memory.recalled() == {PARTY: True, SISTER: False, FORGET_JULIE: False}
 
 
+ARBOR, SMITH = "The user lives in Ann Arbor.", "Ann Smith is the user's dentist."
+AUNT, FORGET_ANN = "The user visits Aunt Ann on Sundays.", "The user asked to forget Ann."
+
+
+@pytest.mark.parametrize("answers", [True, False])
+def test_part_of_a_longer_name_is_left_to_the_model(
+    memory: Memory, monkeypatch: pytest.MonkeyPatch, answers: bool
+) -> None:
+    shown = []
+
+    def same_name(_model: str, new: str, earlier: list[str]) -> list[int]:
+        shown.append((new, earlier))
+        if not answers:
+            raise RuntimeError("no client model")
+        return [i for i, content in enumerate(earlier) if content != ARBOR]
+
+    monkeypatch.setattr(same_thing, "judge_same_name", same_name, raising=False)
+    alone = "Ann plays chess."
+    memory.say(ARBOR, SMITH, AUNT, alone, SISTER, FORGET_ANN)
+    assert memory.recalled() == {
+        ARBOR: False, SMITH: answers, AUNT: answers, alone: True, SISTER: False, FORGET_ANN: False,
+    }
+    assert shown == [(FORGET_ANN, [ARBOR, SMITH, AUNT])]
+
+
+@pytest.mark.parametrize(
+    "content, alone",
+    [
+        ("The user lives in Ann Arbor. Ann likes tea.", True),
+        ("The user went to Paris. Ann called.", True),
+        ("The user met Ann. She likes tea.", True),
+        ("The user's vet is Dr. Ann.", True),
+        ("The user's vet is Dr. Ann Lee.", False),
+        ("The user's aunt is Mary Ann.", False),
+        ("The user lives in Ann Arbor.", False),
+    ],
+)
+def test_the_end_of_a_sentence_isnt_part_of_a_name(content: str, alone: bool) -> None:
+    assert same_thing.names_who_is_forgotten(FORGET_ANN, [content]) == ([0] if alone else [])
+    assert same_thing.may_name_who_is_forgotten(FORGET_ANN, [content]) == ([] if alone else [0])
+
+
+def test_an_online_model_isnt_shown_an_unchecked_longer_name(
+    memory: Memory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        same_thing, "judge_same_name", lambda *_: pytest.fail("shown"), raising=False
+    )
+    token = keep.CHECKED_ONLY.set(True)
+    try:
+        memory.say(ARBOR, FORGET_ANN)
+    finally:
+        keep.CHECKED_ONLY.reset(token)
+    assert memory.recalled()[ARBOR] is False
+
+
 def test_forgetting_one_mr_leaves_the_others(
     memory: Memory, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -46,6 +46,11 @@ def _contents(listed: MemoryList, **kwargs) -> list[str]:
     return [m["content"] for m in listed.list(**kwargs)["memories"]]
 
 
+def _entries(memory, query: str) -> list[tuple[str, float]]:
+    """What a recall returns, in its order."""
+    return [(json.loads(text)["content"], score) for text, score in memory.recall_scored(query, 10)]
+
+
 def _id(listed: MemoryList, content: str) -> str:
     return next(m["id"] for m in listed.list()["memories"] if m["content"] == content)
 
@@ -231,8 +236,11 @@ def test_forgetting_and_undoing_lose_nothing(two_facts, tmp_path):
     dog = _id(listed, "The user's dog is called Biscuit.")
     before, queued = _records(tmp_path), _queued(tmp_path)
     assert listed.forget(dog) == {"forgotten": True}
-    # Every other memory is as it was, and this one only gained the mark.
+    # Every other memory is as it was, and this one only gained the mark. The
+    # request is the one thing added.
     marked = _records(tmp_path)
+    [request] = _requests(tmp_path)
+    assert set(marked) - set(before) == {request.content}
     [changed] = [content for content in before if marked[content] != before[content]]
     assert forgotten.is_marked(marked[changed]) and changed == "The user's dog is called Biscuit."
     assert listed.forget(dog) == {"forgotten": False}
@@ -242,8 +250,161 @@ def test_forgetting_and_undoing_lose_nothing(two_facts, tmp_path):
     # And now only that this was taken back, and when.
     after = _records(tmp_path)
     assert after[changed].metadata.pop(forgotten.RESTORED_META_KEY)["at"]
+    assert _requests(tmp_path) == [] and after.pop(request.content).status != "active"
     assert (after, _queued(tmp_path)) == (before, queued)
     assert listed.restore(dog) == {"memory": None}
+
+
+def _requests(storage, status: str = "active") -> list:
+    return [record for record in load_stores(storage)[1].records if forgotten.is_request(record) and record.status == status]
+
+
+def test_forgetting_here_says_so_like_typing_it(two_facts, tmp_path):
+    """The AI reads that the user asked, ahead of the memory, as after a typed
+    "Forget ...". Undo takes both back, and neither is ever listed."""
+    memory, listed = two_facts
+    said, others = "The user's dog is called Biscuit.", _contents(listed)
+    dog = _id(listed, said)
+    listed.forget(dog)
+    [request] = _requests(tmp_path)
+    assert request.content == "The user asked to forget that the user's dog is called Biscuit."
+    assert request.metadata["skink/news_about"] == [dog]
+    recalled = [content for content, _ in _entries(memory, "What is the dog called?")]
+    assert recalled.index(request.content) < recalled.index(said)
+    left = [content for content in others if content != said]
+    assert _contents(listed) == left and listed.list(query="asked to forget")["total"] == 0
+
+    listed.restore(dog)
+    assert _requests(tmp_path) == []
+    assert "asked to forget" not in json.dumps(_entries(memory, "What is the dog called?"))
+    assert _contents(listed) == others
+    # And again, as often as they like.
+    listed.forget(dog)
+    assert len(_requests(tmp_path)) == 1
+
+
+def test_the_reason_is_kept_beside_the_request_once_checked(tmp_path):
+    """No model reads it: a small one says it aloud, even in an invitation."""
+    memory, listed = _memory(tmp_path), MemoryList(tmp_path)
+    looked = []
+    for minute, (said, reason, fine) in enumerate((
+        ("Julie is my partner.", "  we \n broke up ", True), ("I live in Leith.", "my PIN is 4419", False), ("I like tea.", " ", True),
+    )):
+        _retain(memory, said, minute)
+        assert listed.forget(_id(listed, said), reason, lambda words: looked.append(words) or fine) == {
+            "forgotten": True, **({"reason_kept": fine} if reason.strip() else {}),
+        }
+    assert [r.content for r in _requests(tmp_path)] == [
+        "The user asked to forget that Julie is my partner.",
+        "The user asked to forget that I live in Leith.",
+        "The user asked to forget that I like tea.",
+    ]
+    assert [r.metadata.get(forgotten.REASON_META_KEY) for r in _requests(tmp_path)] == ["we broke up", None, None]
+    recalled = _handle_recall(memory, {"query": "Who is Julie, my partner?", "top_k": 10, "with_source": True})
+    assert "asked to forget that Julie" in json.dumps(recalled) and "broke up" not in json.dumps(recalled)
+    assert "broke up" not in json.dumps(listed.list())
+    assert looked == ["we broke up", "my PIN is 4419"]
+    # Not the digits alone: a memory's embedding can hold those by chance.
+    kept = "".join(path.read_text() for path in tmp_path.rglob("*.json"))
+    assert "broke up" in kept and "my PIN" not in kept
+
+
+def _on_disk(tmp_path) -> str:
+    return "".join(path.read_text(errors="replace") for path in tmp_path.rglob("*") if path.is_file())
+
+
+def test_forgetting_doesnt_wait_for_the_reason_to_be_checked(tmp_path):
+    memory, listed = _memory(tmp_path), MemoryList(tmp_path)
+    _retain(memory, "Julie is my partner.")
+    julie, during = _id(listed, "Julie is my partner."), []
+
+    def ends(reason):
+        # What another process, or the next start, would find now.
+        during.extend([MemoryList(tmp_path).list()["total"], len(_requests(tmp_path)), "broke up" in _on_disk(tmp_path)])
+        raise RuntimeError("no model")
+
+    assert listed.forget(julie, "we broke up", ends) == {"forgotten": True, "reason_kept": False}
+    assert during == [0, 1, False]
+    assert _requests(tmp_path)[0].metadata.get(forgotten.REASON_META_KEY) is None and "broke up" not in _on_disk(tmp_path)
+
+
+def test_a_reason_that_comes_after_undo_isnt_kept(tmp_path):
+    memory, listed = _memory(tmp_path), MemoryList(tmp_path)
+    _retain(memory, "Julie is my partner.")
+    julie = _id(listed, "Julie is my partner.")
+    answer = listed.forget(julie, "we broke up", lambda reason: MemoryList(tmp_path).restore(julie)["memory"] is not None)
+    assert answer == {"forgotten": True, "reason_kept": False}
+    assert _contents(listed) == ["Julie is my partner."] and "broke up" not in _on_disk(tmp_path)
+
+
+@pytest.mark.parametrize("said", ["Le chat s'appelle Biscuit.", "ネコの名前はミソです。", "Dr. Holm moved to St. Ives. The door code is new"])
+def test_forgetting_works_in_any_words(tmp_path, said):
+    memory, listed = _memory(tmp_path), MemoryList(tmp_path)
+    _retain(memory, said)
+    fact = _id(listed, said)
+    for _ in range(2):
+        listed.forget(fact)
+        recalled = [content for content, _ in _entries(memory, said)]
+        [request] = _requests(tmp_path)
+        assert request.content == f"The user asked to forget that {said}"
+        assert recalled.index(request.content) < recalled.index(said) and _contents(listed) == []
+        listed.restore(fact)
+        assert [content for content, _ in _entries(memory, said)] == [said]
+
+
+def test_recall_says_which_memories_are_requests_to_forget(tmp_path):
+    """They repeat the words, so leaving out the marked memory isn't enough."""
+    memory, listed = _memory(tmp_path), MemoryList(tmp_path)
+    for minute, content in enumerate(("Tilda plays chess.", "I live in Leith.", "The user asked to forget Karl.")):
+        _retain(memory, content, minute)
+    listed.forget(_id(listed, "Tilda plays chess."))
+    found = _handle_recall(memory, {"query": "Who plays chess, Tilda or Karl?", "top_k": 10})["memories"]
+    assert {(m["content"], m.get("forgotten"), m.get("forget_request")) for m in found} == {
+        ("Tilda plays chess.", True, None),
+        ("I live in Leith.", None, None),
+        ("The user asked to forget Karl.", None, True),
+        ("The user asked to forget that Tilda plays chess.", None, True),
+    }
+
+
+def test_only_its_own_request_is_taken_back(tmp_path):
+    memory, listed = _memory(tmp_path), MemoryList(tmp_path)
+    for minute, content in enumerate(("Tilda plays chess.", "I live in Leith.", "The user asked to forget Karl.")):
+        _retain(memory, content, minute)
+    chess, leith = _id(listed, "Tilda plays chess."), _id(listed, "I live in Leith.")
+    listed.forget(chess)
+    listed.forget(leith)
+    listed.restore(chess)
+    assert [r.content for r in _requests(tmp_path)] == ["The user asked to forget Karl.", "The user asked to forget that I live in Leith."]
+
+
+def test_undo_after_typing_it_again(tmp_path):
+    """Typing it again takes the mark off. Undo still takes the request back."""
+    memory, listed = _memory(tmp_path), MemoryList(tmp_path)
+    _retain(memory, "I live in Leith.")
+    leith = _id(listed, "I live in Leith.")
+    listed.forget(leith)
+    _retain(memory, "I live in Leith.", 1)
+    shown = _contents(listed)
+    assert set(shown) == {"I live in Leith."} and len(_requests(tmp_path)) == 1
+    assert listed.restore(leith)["memory"]["content"] == "I live in Leith."
+    assert _requests(tmp_path) == [] and _contents(listed) == shown
+    assert listed.restore(leith) == {"memory": None}
+
+
+def test_what_nobody_checked_isnt_repeated_as_checked(tmp_path):
+    """The request has the memory's words, so an online AI gets it only if it
+    gets the memory."""
+    memory, listed = _memory(tmp_path), MemoryList(tmp_path)
+    _retain(memory, "I live in Leith.")
+    _retain(memory, "I like tea.", 1)
+    store = _Store(tmp_path)
+    tea = next(r for r in store.canonical.records if r.content == "I like tea.")
+    store._replace(tea, metadata={**tea.metadata, keep.CHECKED_META_KEY: True})
+    store.save()
+    for content in ("I live in Leith.", "I like tea."):
+        listed.forget(_id(listed, content))
+    assert [keep.CHECKED_META_KEY in r.metadata for r in _requests(tmp_path)] == [False, True]
 
 
 def test_undo_has_nothing_judged_again(tmp_path):
@@ -332,7 +493,7 @@ def test_other_clients_are_told_too(tmp_path):
     kept = runtime.remember("I live in Leith.", provenance=_provenance())
     listed.forget(_id(listed, "I live in Leith."))
     for found in (runtime.recall({"query": "Leith"}), runtime.lookup({"identifier": kept["identifier"]})):
-        [result] = found["results"]
+        [result] = [r for r in found["results"] if r["memory"]["body"] != "The user asked to forget that I live in Leith."]
         assert result["memory"]["body"] == "I live in Leith." and "at" in result["memory"]["skink.forgotten"]
 
 
@@ -342,7 +503,7 @@ def test_a_message_isnt_repeated_beside_what_wasnt_forgotten(two_facts):
 
     def sources():
         found = _handle_recall(memory, {"query": "vegetarian dog", "top_k": 10, "with_source": True})["memories"]
-        return {m["content"]: ("source" in m, "forgotten" in m) for m in found}
+        return {m["content"]: ("source" in m, "forgotten" in m) for m in found if not m["content"].startswith("The user asked")}
 
     diet, name = "The user is vegetarian.", "The user's dog is called Biscuit."
     assert sources() == {diet: (True, False), name: (True, False)}
@@ -384,7 +545,8 @@ def test_delete_passes_over_a_forgotten_memory(tmp_path):
     _retain(memory, "My dog is called Biscuit.", 1)
     listed.forget(_id(listed, "I live in Leith."))
     offered = build_active_delete_candidates(load_stores(tmp_path)[1].records)
-    assert [candidate.content for candidate in offered] == ["My dog is called Biscuit."]
+    assert "I live in Leith." not in [candidate.content for candidate in offered]
+    assert "My dog is called Biscuit." in [candidate.content for candidate in offered]
 
 
 def test_undo_leaves_a_sealed_memory_sealed(tmp_path):

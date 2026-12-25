@@ -49,7 +49,7 @@ Type `quit`, start it again, and `list` still shows Lisbon. The client is [about
 - **Finding.** `recall` compares meanings, using a small embedding model that runs on your CPU. "Where do I live?" finds "I live in Lisbon."
 - **Where it came from.** Each saved memory carries its provenance: whether the person typed it, or it was observed, inferred or overheard, and when. Your program supplies this, never the model, and `recall` returns it.
 - **Correcting.** An edit replaces the old words with new ones. With a model attached, a new statement can also replace an older one that it contradicts. Recall stops returning the replaced words, but they stay on disk.
-- **Forgetting** marks a memory. It doesn't erase it, and `recall` still returns it, marked, so your program has to leave it out. [What forgetting means](docs/forgetting.md) is worth reading before you promise anyone anything.
+- **Forgetting** marks a memory. It doesn't erase it. `recall` still returns it, and the request to forget it, both marked, so your program has to leave them out. [What forgetting means](docs/forgetting.md) is worth reading before you promise anyone anything.
 - **Judging.** With `--llm client`, the server asks your program's own model, through MCP sampling, what's worth keeping, what repeats or contradicts what, and whether a message holds a password. With `--llm none` there's no model, and simple English rules decide. They turn away most questions and a few stock phrases, and keep the rest as typed. Contradictions aren't noticed, and **nothing looks for passwords**.
 - **Moving.** A store exports to and imports from the [Open Memory Protocol](https://github.com/The-AI-Disclosures-Project/Open-Memory-Protocol), an open format.
 
@@ -90,7 +90,9 @@ async def main():
 
         found = await session.call_tool("recall", {"query": "Where do I live?"})
         for memory in found.structuredContent["memories"]:
-            if not memory.get("forgotten") and memory["score"] >= 0.25:
+            if memory.get("forgotten") or memory.get("forget_request"):
+                continue
+            if memory["score"] >= 0.25:
                 print(memory["content"])
 
 
@@ -104,7 +106,7 @@ In an agent, call `recall` with what the person just said before each reply, and
 Three things to know before you build on it:
 
 - **Without a model, repeats pile up.** Run the program twice and it prints Lisbon twice. With `--llm client`, your model notices repeats.
-- **A typed request to forget is saved too,** as "The user asked to forget Biscuit." `recall` can return that sentence, name included. [What forgetting means](docs/forgetting.md) says what to do about it.
+- **A typed request to forget is saved too,** as "The user asked to forget Biscuit." `recall` can return that sentence, name included, marked `forget_request`. The program above leaves it out. [What forgetting means](docs/forgetting.md) says what to do about it.
 - **Each new folder downloads the embedding model again,** about 90 MB. Set `SENTENCE_TRANSFORMERS_HOME` to one folder, in the `env` you give the server, to share it.
 
 Many ready-made chat apps can't send provenance, and `retain` refuses to save without it.

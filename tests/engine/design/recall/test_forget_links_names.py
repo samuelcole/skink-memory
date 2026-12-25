@@ -81,6 +81,11 @@ def memory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Memory:
 
     monkeypatch.setattr(recall_strategies, "embed_texts", embed)
     monkeypatch.setattr(same_thing, "judge_same_thing", memory.judge)
+    # "Sam Reed" may be the Sam to forget, which only a model can tell. This one
+    # says so of every longer name.
+    monkeypatch.setattr(
+        same_thing, "judge_same_name", lambda model, new, earlier: list(range(len(earlier)))
+    )
     monkeypatch.setattr(
         consolidation,
         "judge_cluster",

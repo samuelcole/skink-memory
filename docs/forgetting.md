@@ -14,16 +14,16 @@ Five different things can happen to a memory. Only the last one removes its word
 
 `recall` returns a marked memory so that your program knows about it. Someone who asked an assistant to forget Karl doesn't want to hear about Karl, and a program that has never heard of him can't avoid the subject. So your program has to act on the mark: leave the memory out, or tell the model that it's forgotten and not to be brought up. If you ignore the field, forgetting does nothing.
 
-`memory_list` never shows a marked memory.
+**The request is a memory too, and it repeats the words.** Both ways of marking below also save what was asked, such as "The user asked to forget Biscuit." It isn't `forgotten`, because it's the newest thing the person said about Biscuit. `recall` returns it with `forget_request: true`. If you leave out forgotten memories, leave this out as well, or the words still reach your model.
+
+`memory_list` never shows a marked memory, or a request.
 
 There are two ways to mark one:
 
-- **`memory_forget`** marks the one memory whose `id` you give.
-- **A typed request**, such as "Forget what I said about Biscuit.", marks the memories it's about. Without a model, only English requests are understood.
+- **`memory_forget`** marks the one memory whose `id` you give, and saves "The user asked to forget that" followed by the memory. You can pass a `reason`. It's kept only once a model has found no password in it, and only a new export contains it: `recall` and `memory_list` never return it.
+- **A typed request**, such as "Forget what I said about Biscuit.", marks the memories it's about. Without a model, it has to be in English and give a name: "Forget that I like tea." is saved, but marks nothing. A name that stands only beside another capitalized word may be part of a longer one, so "Forget Ann" doesn't mark "I live in Ann Arbor." or "Ann Smith is my dentist." With a model, the model decides. `memory_forget` always works.
 
-**A typed request leaves the name behind.** It's saved as a memory of its own, "The user asked to forget Biscuit.", and that one isn't marked. `recall` can return it, so a program that leaves out only marked memories still passes the name to its model. `memory_list` leaves it out.
-
-`memory_restore` takes the mark off, if your program kept the memory's `id`: `memory_list` won't give it to you again. So does typing the memory again in the same words. The mark covers one memory: another that says the same thing in other words isn't affected.
+`memory_restore` takes the mark off, and takes back the request that `memory_forget` saved, if your program kept the memory's `id`: `memory_list` won't give it to you again. Typing the memory again in the same words takes the mark off too, but the request stays. The mark covers one memory: another that says the same thing in other words isn't affected.
 
 ## Sealed
 
