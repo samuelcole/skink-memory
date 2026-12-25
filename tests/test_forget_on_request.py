@@ -171,12 +171,10 @@ def late(memory: Memory, monkeypatch: pytest.MonkeyPatch):
     return say
 
 
-def test_a_late_message_only_forgets(memory: Memory, late) -> None:
+def test_a_late_message_forgets_and_tells(memory: Memory, late) -> None:
     memory.say(JOB, SISTER)
     assert late(1, "My sister's in Porto. Forget my job search.", [SISTER, "The user has a sister.", FORGET_JOB])
-    assert memory.recalled() == {JOB: True, SISTER: False, FORGET_JOB: False}
-    stored = "".join(p.read_text() for p in memory.folder.glob("*.json"))
-    assert "has a sister" not in stored and "My sister's in" not in stored
+    assert memory.recalled() == {JOB: True, SISTER: False, FORGET_JOB: False, "The user has a sister.": False}
 
 
 def test_a_late_message_brings_nothing_back(memory: Memory, late) -> None:

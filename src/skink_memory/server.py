@@ -82,7 +82,7 @@ TOOLS = [
                 "late": {
                     "type": "boolean",
                     "description": "The user typed or changed something since this message. "
-                    "Only what it asks to forget is done, and nothing newer is forgotten.",
+                    "It counts from when it was typed, never against anything newer.",
                 },
             },
             "required": ["content"],

@@ -135,13 +135,16 @@ def _news_metadata(
     return {**metadata, same_thing.NEWS_ABOUT_META_KEY: ids}
 
 
-def _same_message(one: CanonicalMemoryRecord, other: CanonicalMemoryRecord) -> bool:
-    if one.sequence == other.sequence:
-        return True
-    said = [record.metadata.get("skink/provenance") or {} for record in (one, other)]
+def _said_in(one: dict[str, Any], other: dict[str, Any]) -> bool:
+    """Whether two memories' metadata name the same message."""
+    said = [metadata.get("skink/provenance") or {} for metadata in (one, other)]
     return bool(said[0].get("chat_id")) and all(
         said[0].get(key) == said[1].get(key) for key in ("source", "chat_id", "at")
     )
+
+
+def _same_message(one: CanonicalMemoryRecord, other: CanonicalMemoryRecord) -> bool:
+    return one.sequence == other.sequence or _said_in(one.metadata, other.metadata)
 
 
 def _not_since(
@@ -158,8 +161,144 @@ def _not_since(
         for record in canonical_store.records
         if record.id in about
         and not _same_message(record, request)
-        and max(said_at(record.metadata), forgotten.restored_at(record)) <= asked
+        and forgotten.stands_since(record) <= asked
     }
+
+
+def _newer(
+    canonical_store: CanonicalMemoryStoreState, metadata: dict[str, Any]
+) -> list[CanonicalMemoryRecord]:
+    """What the user has said or taken back since they typed a late message,
+    or in the same second."""
+    typed = said_at(metadata)
+    return [
+        record
+        for record in canonical_store.records
+        if record.status == "active"
+        and _untrusted_kind(record) is None
+        and not forgotten.is_marked(record)
+        and not _said_in(record.metadata, metadata)
+        and forgotten.stands_since(record) >= typed
+    ]
+
+
+def _already_there(
+    canonical_store: CanonicalMemoryStoreState, facts: list[str], metadata: dict[str, Any]
+) -> set[str]:
+    """The facts of a late message that the store has, though something since
+    replaced them or marked them forgotten: all of them, if the message itself
+    was saved before the client could know (SKK-569)."""
+    typed = said_at(metadata)
+    records = {record.id: record for record in canonical_store.records}
+    there: set[str] = set()
+    for record in canonical_store.records:
+        # A request can have been kept by itself, before a model judged the rest.
+        if _said_in(record.metadata, metadata) and not forgotten.is_request(record):
+            return set(facts)
+        since = forgotten.gone_at(record) >= typed
+        seen: set[str] = set()
+        newer = record
+        while not since and newer.superseded_by in records and newer.id not in seen:
+            seen.add(newer.id)
+            newer = records[newer.superseded_by]
+            since = forgotten.stands_since(newer) >= typed
+        if since:
+            there.add(_normalized_text(record.content))
+    return {fact for fact in facts if _normalized_text(fact) in there}
+
+
+def _meet_what_came_since(
+    runtime: RetainRuntime,
+    canonical_store: CanonicalMemoryStoreState,
+    late: CanonicalMemoryRecord,
+    newer: list[CanonicalMemoryRecord],
+    typed_words: str,
+    similarity_floor: float,
+) -> None:
+    """What the user said or did since they typed `late`, applied to it now, as
+    it was to what had already arrived (SKK-569): it's marked forgotten, linked
+    to newer news about it, or replaced. The newer one always wins. When nothing
+    can tell whether they asked to forget it, it's marked: it stays, and isn't
+    brought up."""
+    typed = said_at(late.metadata)
+    fact = [late.content]
+    model = runtime.config.consolidation.llm_model
+
+    def put(record_id: str, **changes: Any) -> None:
+        for position, record in enumerate(canonical_store.records):
+            if record.id == record_id:
+                canonical_store.records[position] = record.model_copy(update=changes)
+
+    def link(news: CanonicalMemoryRecord) -> None:
+        put(news.id, metadata=_news_metadata(canonical_store, news.metadata, {late.id}))
+
+    def hidden(record: CanonicalMemoryRecord) -> bool:
+        return CHECKED_ONLY.get() and CHECKED_META_KEY not in record.metadata
+
+    forgot: list[float] = []
+    for request in filter(forgotten.is_request, newer):
+        about = bool(same_thing.names_who_is_forgotten(request.content, fact))
+        if not about:
+            try:
+                about = hidden(request) or bool(
+                    same_thing.judge_same_thing(model, request.content, fact)
+                )
+            except Exception:
+                about = True
+        if about:
+            link(request)
+            forgot.append(said_at(request.metadata))
+    # No model is shown what's forgotten, so its likeness has to do.
+    gone = [
+        record
+        for record in canonical_store.records
+        if forgotten.gone_at(record) >= typed and not _same_message(record, late)
+    ]
+    if gone:
+        likeness = runtime._likeness(fact, gone)
+        forgot += [
+            forgotten.gone_at(record)
+            for record, alike in zip(gone, likeness)
+            if alike >= same_thing.NAMED_FLOOR
+        ]
+    if forgot:
+        forgotten.mark(canonical_store, [late.id], at=max(forgot))
+        return
+
+    news = [record for record in newer if not forgotten.is_request(record) and not hidden(record)]
+    if not news:
+        return
+    like_fact = runtime._likeness(fact, news)
+    like_typed = runtime._likeness(same_thing.sentences(typed_words), news)
+    alike = sorted(
+        (
+            (score, record)
+            for score, typed_score, record in zip(like_fact, like_typed, news)
+            if score >= same_thing.ASK_FLOOR
+            and (typed_score >= same_thing.TYPED_FLOOR or score >= same_thing.FACT_FLOOR)
+        ),
+        key=lambda pair: pair[0],
+        reverse=True,
+    )
+    for position, (score, record) in enumerate(alike):
+        try:
+            if position == 0 and score >= similarity_floor:
+                verdict = consolidation.judge_cluster(runtime.config.consolidation, [record, late])
+                if verdict.relationship == "duplicate" or (
+                    # As above: a verdict for the older one replaces neither.
+                    verdict.relationship == "conflict" and verdict.canonical_id == record.id
+                ):
+                    reason = "deduplicated" if verdict.relationship == "duplicate" else "conflict_resolved"
+                    put(late.id, status="superseded", superseded_by=record.id, consolidation_reason=reason)
+                    return
+            # What was only restored since was said before: linked, `late` would lead it.
+            if said_at(record.metadata) >= typed and same_thing.judge_same_thing(
+                model, record.content, fact
+            ):
+                link(record)
+        except Exception:
+            # Fail open, as for any other memory: unlinked, both stay.
+            return
 
 
 def _mark_forgotten(canonical_store: CanonicalMemoryStoreState, request_id: str) -> None:
@@ -177,6 +316,7 @@ def _mark_forgotten(canonical_store: CanonicalMemoryStoreState, request_id: str)
             for record in canonical_store.records
             if record.id in about and not forgotten.is_request(record)
         },
+        at=said_at(request.metadata),
     )
 
 
@@ -290,12 +430,15 @@ class RetainLifecycle:
             content = " ".join(named)
         typed_words = content
         if LATE.get():
-            asked = [
-                fact
-                for fact in (judged.facts if judged is not None and judged.keep else [])
-                if fact.startswith(ASKED_TO_FORGET)
-            ]
-            if not asked:
+            told = (judged.facts or [content]) if judged is not None and judged.keep else []
+            asked = [fact for fact in told if fact.startswith(ASKED_TO_FORGET)]
+            stated = [fact for fact in told if fact not in asked]
+            still_new: list[str] = []
+            # Only a model can tell what's a secret, and what's about the same.
+            if not isinstance(judged, RulesVerdict) and runtime.config.dedup_strategy.enabled:
+                there = _already_there(runtime._load_canonical_store(), stated, metadata)
+                still_new = [fact for fact in stated if fact not in there]
+            if not asked and not still_new:
                 # Not in the raw store either: it may be what they forgot.
                 return RetainOutcome(
                     message=TOO_LATE,
@@ -305,8 +448,10 @@ class RetainLifecycle:
                     stored_raw_count=len(runtime._load_raw_store().records),
                     stored_canonical_count=len(runtime._load_canonical_store().records),
                 )
-            judged = judged.model_copy(update={"facts": asked})
-            content = " ".join(asked)
+            kept = [fact for fact in told if fact in asked or fact in still_new]
+            judged = judged.model_copy(update={"facts": kept})
+            if kept != told:
+                content = " ".join(kept)
         # A kept message becomes the facts the model wrote from it, each a
         # memory of its own pointing back to the message; without facts, the
         # message itself is the memory.
@@ -462,6 +607,7 @@ class RetainLifecycle:
                 record.id
                 for record in canonical_store.records
                 if forgotten.is_marked(record)
+                and not (LATE.get() and forgotten.gone_at(record) >= said_at(raw_record.metadata))
                 and (
                     any(runtime._is_duplicate(memory, [record]) for memory in memories)
                     # The same message, which the model may write up differently.
@@ -510,6 +656,8 @@ class RetainLifecycle:
                 else "Memory already exists; skipping duplicate canonical projection."
             )
 
+        newer = _newer(canonical_store, raw_record.metadata) if LATE.get() else []
+        newer_ids = {record.id for record in newer}
         superseded_ids: list[str] = []
         consolidation_reason: str | None = None
         for index, memory, candidate_result in projected:
@@ -528,7 +676,15 @@ class RetainLifecycle:
             if checked:
                 metadata = {**canonical_record.metadata, CHECKED_META_KEY: True}
                 canonical_record = canonical_record.model_copy(update={"metadata": metadata})
-            canonical_store.records.append(canonical_record)
+            if newer_ids:
+                # Where it would be had it arrived in time.
+                place = 1 + max(
+                    (i for i, r in enumerate(canonical_store.records) if r.id not in newer_ids),
+                    default=-1,
+                )
+                canonical_store.records.insert(place, canonical_record)
+            else:
+                canonical_store.records.append(canonical_record)
 
             shown = shown_with(index)
             # Neither replaces the other: a request, and what it names.
@@ -536,7 +692,7 @@ class RetainLifecycle:
                 (
                     (record, score)
                     for record, score in candidate_result.ranked
-                    if not forgotten.is_request(record)
+                    if not forgotten.is_request(record) and record.id not in newer_ids
                 ),
                 (None, 0.0),
             )
@@ -594,6 +750,11 @@ class RetainLifecycle:
                     ask=model_answers,
                 )
                 _mark_forgotten(canonical_store, canonical_record.id)
+            if LATE.get() and not requests[index]:
+                now_there = [r for r in canonical_store.records if r.id in newer_ids]
+                _meet_what_came_since(
+                    runtime, canonical_store, canonical_record, now_there, typed_words, self.similarity_floor
+                )
             # Marks it as unchecked so consolidate() knows to compare it later.
             canonical_store.pending_consolidation_ids.append(canonical_record.id)
 

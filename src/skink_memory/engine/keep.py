@@ -29,7 +29,7 @@ CHECKED_META_KEY = "skink/checked"
 # Set for one call: the model is an online one, so it's given only those.
 CHECKED_ONLY: ContextVar[bool] = ContextVar("checked_only", default=False)
 # Set for one call: the user has typed or changed something since this message.
-# Only what it asks to forget still counts, and not for anything newer.
+# It counts from when it was typed, and never against anything newer.
 LATE: ContextVar[bool] = ContextVar("late", default=False)
 
 # A small model copies its examples. One that began "My cousin Ottoline" often
