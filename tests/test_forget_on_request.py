@@ -154,6 +154,12 @@ def test_what_the_request_itself_states_is_marked(memory: Memory, written, befor
         ("Forget that my dentist is Jon. My dentist is Jones.", "The user's dentist is Jones."),
         ("Forget that I live in New York, it's York.", "The user lives in York."),
         ("Forget Karl and I moved to Leith.", "The user moved to Leith."),
+        ("Forget that I'm moving to Leith, I moved there already.", "The user moved to Leith."),
+        ("Forget that I work at Acme. I worked at Acme.", "The user worked at Acme."),
+        ("Forget that I'm married, I was married.", "The user was married."),
+        ("Forget that I was pregnant. I'm pregnant.", "The user is pregnant."),
+        ("Forget that I have a dog, I had a dog.", "The user had a dog."),
+        ("Forget that I take vitamin D, I take vitamin A.", "The user takes vitamin A."),
         ("Forget my old job. My new job is at Acme.", "The user's new job is at Acme."),
     ],
 )
@@ -161,6 +167,25 @@ def test_news_in_the_same_words_is_not_marked(memory: Memory, written, message, 
     written[message] = [news]
     memory.say(message)
     assert memory.recalled()[news] is False
+
+
+def test_what_is_to_be_forgotten_replaces_nothing(
+    memory: Memory, written, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The model that compares them says the newer one is right."""
+    leith, harrow = "The user lives in Leith.", "The user lives in Harrow."
+    monkeypatch.setattr(
+        consolidation,
+        "judge_cluster",
+        lambda config, records: ConsolidationVerdict(relationship="conflict", canonical_id=records[0].id),
+    )
+    written.update({"I live in Leith.": [leith], "Forget that I live in Harrow.": [harrow]})
+    memory.say("I live in Leith.", "Forget that I live in Harrow.")
+    assert memory.recalled() == {
+        leith: False,
+        harrow: True,
+        "The user asked to forget that they live in Harrow.": False,
+    }
 
 
 def test_saying_it_again_clears_the_mark(memory: Memory) -> None:

@@ -582,11 +582,15 @@ class RetainLifecycle:
                     verdict = None
                     model_answers = False
                 # Skink: a verdict for the older memory would hide what the user
-                # just said, so both stay.
+                # just said, so both stay. What they ask to forget in the same
+                # breath replaces nothing: "Forget that I live in Harrow."
                 if (
                     verdict is not None
                     and verdict.relationship == "conflict"
-                    and verdict.canonical_id != canonical_record.id
+                    and (
+                        verdict.canonical_id != canonical_record.id
+                        or any(repeats_request(memory, m) for m in memories)
+                    )
                     and typed_by_user(canonical_record.metadata)
                 ):
                     verdict = None

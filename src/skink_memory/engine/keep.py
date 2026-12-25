@@ -166,12 +166,12 @@ def _uncut(request: str, theirs: list[str]) -> list[str]:
 # Words that don't count when a fact is compared with a request: "The user is in
 # debt." and "The user asked to forget that they're in debt."
 _SMALL_WORDS = frozenset(
-    "the user s be is are was were has have had a an named who might "
+    "The the user s be is are has have a an named who might "
     "that they re ve ll d them their theirs themselves".split()
 )
 # With one of these, or a comma, a request can hold the opposite, or news.
 _TURNS = re.compile(r",|n't\b|\b(?:not|no|never|but|except)\b", re.IGNORECASE)
-_ENDING = re.compile(r"(?<=[a-z][a-z])(?:ing|ed|es|e|s)$")
+_ENDING = re.compile(r"(?<=[a-z][a-z])(?:ing|es|e|s)$")
 
 
 def repeats_request(fact: str, request: str) -> bool:
@@ -182,7 +182,7 @@ def repeats_request(fact: str, request: str) -> bool:
         return False
     what = request.removeprefix(ASKED_TO_FORGET).replace("’", "'")
     said, asked = (
-        [word for word in re.findall(r"\w+", text) if word.lower() not in _SMALL_WORDS]
+        [word for word in re.findall(r"\w+", text) if word not in _SMALL_WORDS]
         for text in (fact, what)
     )
     return (
@@ -194,8 +194,8 @@ def repeats_request(fact: str, request: str) -> bool:
 
 
 def _same_word(one: str, other: str) -> bool:
-    """The same word, or with another ending: "lives" and "live". Not a name:
-    "Ann" isn't "Anne"."""
+    """The same word, or with another ending: "lives" and "live". Not a past:
+    "moved" isn't "moving". Nor a name: "Ann" isn't "Anne"."""
     return one == other or (
         one.islower() and other.islower() and _ENDING.sub("", one) == _ENDING.sub("", other)
     )
