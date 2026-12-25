@@ -236,7 +236,8 @@ def _meet_what_came_since(
         return CHECKED_ONLY.get() and CHECKED_META_KEY not in record.metadata
 
     forgot: list[float] = []
-    # Also a request that has itself been deleted: that took nothing back.
+    # Also a request that has itself been deleted: that took nothing back. But
+    # no model is shown it, so it only counts by name.
     requests = [
         record
         for record in canonical_store.records
@@ -246,7 +247,7 @@ def _meet_what_came_since(
     ]
     for request in requests:
         about = bool(same_thing.names_who_is_forgotten(request.content, fact))
-        if not about:
+        if not about and request.status == "active":
             try:
                 about = hidden(request) or bool(
                     same_thing.judge_same_thing(model, request.content, fact)

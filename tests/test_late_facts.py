@@ -340,12 +340,14 @@ def test_a_page_read_since_does_not_stand_in_the_way(memory: Memory, late) -> No
     assert set(memory.recalled()) == {MARIA, JULIE}
 
 
-def test_a_request_counts_though_it_was_deleted_itself(memory: Memory, late) -> None:
+def test_a_request_counts_though_it_was_deleted_itself(memory: Memory, late, monkeypatch) -> None:
+    """By name: a model isn't shown what was deleted."""
     memory.day = 4
     memory.say(FORGET_JULIE)
     store = memory.engine._load_canonical_store()
     store.records[0] = store.records[0].model_copy(update={"status": "deleted", "deleted_at": 1.0})
     memory.engine._save_canonical_store(store)
+    monkeypatch.setattr(same_thing, "judge_same_thing", lambda *_: pytest.fail("shown"))
     late(3, PARTY, [PARTY])
     assert memory.recalled() == {PARTY: True}
 
