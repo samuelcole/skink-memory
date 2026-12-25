@@ -29,7 +29,7 @@ There are two ways to mark one:
 
 The Open Memory Protocol interface (`--surface omp`) has a stronger `forget`. A sealed memory is never recalled or looked up again, it's left out of new exports, and importing an old copy doesn't bring it back. There's no command to undo it. The words are still in the files.
 
-**A new export can still contain the words of a sealed memory.** With a model attached, one message can become several memories, and each is exported with the whole message. If you seal one of them, the others still carry its words.
+With a model attached, one message can become several memories. If you seal one of them, the message itself is no longer recalled or exported with the others. They stay, in their own words. Another memory that says the same thing in other words stays too.
 
 ## Erased
 
@@ -37,6 +37,6 @@ No tool erases one memory. The words of marked, replaced, deleted and sealed mem
 
 ## Copies
 
-None of this reaches copies you've already made. An older export, a backup or another program's import keeps what it had. A new export **includes the words of marked, replaced and deleted memories**, and sometimes of sealed ones, as above. A model that has already been shown a memory has seen it.
+None of this reaches copies you've already made. An older export, a backup or another program's import keeps what it had. A new export **includes the words of marked, replaced and deleted memories**, but not of sealed ones. A model that has already been shown a memory has seen it.
 
 [CONTRACT.md](../CONTRACT.md) has the exact rules.

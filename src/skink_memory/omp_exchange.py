@@ -21,6 +21,7 @@ origin. Revisions of one memory are ordered by their `supersedes` links and
 Tombstones are sealed, never erased. A revision a tombstone covers keeps its
 text on disk, but it's deleted for recall, never exported, and an older copy
 can't bring it back; the export carries the tombstone instead (SPEC 3.3.4).
+The message it was written from is left out of the other memories' exports too.
 
 Learned agent maps travel in the same export (omp_maps.py)."""
 
@@ -48,6 +49,7 @@ from skink_memory.engine.design.storage_type.repository import (
     save_raw_store,
 )
 from skink_memory.engine.forgotten import FORGOTTEN_META_KEY, is_marked
+from skink_memory.engine.keep import DERIVED_FROM_META_KEY
 
 from skink_memory.agent_maps import AgentMapStore, SiteToolStore
 from skink_memory.backends import DEFAULT_EMBEDDING, build_memory_system
@@ -64,6 +66,8 @@ TOMBSTONES_META_KEY = "skink/omp_tombstones"
 LOCAL_STATE_KEY = "skink.local"
 # The mark of a memory the user asked to forget (engine/forgotten.py).
 FORGOTTEN_KEY = "skink.forgotten"
+# What the engine holds beside a memory's words, with the message it came from.
+ENGINE_KEY = "skink.milamem"
 ORIGIN_FILE = "skink-origin"
 TEXT_MEDIA_TYPES = ("text/plain", "text/markdown")
 MAX_BODY_CHARS = 4000
@@ -185,6 +189,51 @@ def _sealed(record: CanonicalMemoryRecord, local_origin: str, tombstones: dict[t
     return not _is_placeholder(record) and _covers(tombstones.get((origin, identifier), []), rev)
 
 
+# One message can become several memories, and each carries it whole. Nothing
+# says which of its words a sealed memory was about, so it goes with none of them.
+
+
+def _said_in(canonical: Any, raw: Any) -> set[str]:
+    """The messages a memory was written from, as the engine holds them."""
+    metadata = canonical.get("metadata") if isinstance(canonical, dict) else None
+    source = metadata.get(DERIVED_FROM_META_KEY) if isinstance(metadata, dict) else None
+    texts = [held.get("content") for held in (source, raw) if isinstance(held, dict)]
+    return {text for text in texts if isinstance(text, str)}
+
+
+def _messages(obj: dict[str, Any]) -> set[str]:
+    held = obj.get(ENGINE_KEY)
+    return _said_in(held.get("canonical"), held.get("raw")) if isinstance(held, dict) else set()
+
+
+def without_sealed_message(obj: dict[str, Any], origin: str, sealed: set[tuple[str, str]]) -> dict[str, Any]:
+    """The memory object, less its message if a sealed memory shares it."""
+    if not any((origin, text) in sealed for text in _messages(obj)):
+        return obj
+    held = {**obj[ENGINE_KEY], "raw": None, "source_left_out": "sealed"}
+    canonical = held.get("canonical")
+    if isinstance(canonical, dict) and isinstance(canonical.get("metadata"), dict):
+        metadata = {k: v for k, v in canonical["metadata"].items() if k != DERIVED_FROM_META_KEY}
+        held["canonical"] = {**canonical, "metadata": metadata}
+    return {**obj, ENGINE_KEY: held}
+
+
+def sealed_messages(raw_store, canonical_store, local_origin: str) -> set[tuple[str, str]]:
+    """(origin, text) of each sealed memory and of the messages it came from.
+    With the origin, because another store's tombstone doesn't reach ours."""
+    raw_by_id = {record.id: record for record in raw_store.records}
+    tombstones = _tombstone_index(canonical_store.records, local_origin)
+    found = set()
+    for record in canonical_store.records:
+        if not _sealed(record, local_origin, tombstones):
+            continue
+        raw = raw_by_id.get(record.raw_source_id)
+        texts = _said_in({"metadata": record.metadata}, {"content": raw.content} if raw is not None else None)
+        texts |= _messages((record.metadata.get(OMP_META_KEY) or {}).get("object") or {})
+        found |= {(_identity(record, local_origin)[0], text) for text in (record.content, *texts)}
+    return found
+
+
 # Export
 
 
@@ -212,6 +261,7 @@ def export_bundle(storage_dir: Path, *, now: datetime | None = None) -> dict[str
         if REVISION_META_KEY in record.metadata
     }
     sealed_ids = {record.id for record in sealed}
+    sealed_text = sealed_messages(raw_store, canonical_store, origin)
     memories = []
     for record in records:
         if _is_placeholder(record) or record.id in sealed_ids:
@@ -220,7 +270,7 @@ def export_bundle(storage_dir: Path, *, now: datetime | None = None) -> dict[str
         obj = _export_record(record, raw_by_id.get(record.raw_source_id), links, identities, origin, exported_at)
         if identities[record.id] in parents_by_rev:
             obj["ancestors"] = _ancestors(identities[record.id], parents_by_rev)
-        memories.append(obj)
+        memories.append(without_sealed_message(obj, identities[record.id][0], sealed_text))
     map_objects = [
         *export_maps(AgentMapStore(storage_dir), origin, PROTOCOL_VERSION),
         *export_maps(SiteToolStore(storage_dir), origin, PROTOCOL_VERSION),
@@ -230,12 +280,11 @@ def export_bundle(storage_dir: Path, *, now: datetime | None = None) -> dict[str
         memories.append(obj)
 
     used_raw_ids = {record.raw_source_id for record in records}
-    sealed_text = {(identities[record.id][0], record.content) for record in sealed}
     raw_log = [
         record.metadata.get(RAW_LOG_META_KEY) or record.model_dump(mode="json")
         for record in raw_store.records
         if record.id not in used_raw_ids
-        and (record.metadata.get(RAW_LOG_ORIGIN_META_KEY), record.content) not in sealed_text
+        and (record.metadata.get(RAW_LOG_ORIGIN_META_KEY) or origin, record.content) not in sealed_text
     ]
 
     revisions_per_memory: dict[tuple[str, str], int] = {}
@@ -331,7 +380,7 @@ def _export_record(
         obj["links"] = links
     obj.update(_forgotten(record))
     obj["skink.provenance"] = provenance or None
-    obj["skink.milamem"] = {
+    obj[ENGINE_KEY] = {
         "canonical": record.model_dump(mode="json", exclude={"content"}),
         "raw": raw.model_dump(mode="json") if raw is not None else None,
     }
@@ -537,6 +586,7 @@ def import_bundle(
     receipt = [entry if entry is not None else map_receipt[index] for index, entry in enumerate(receipt)]
     importer.apply_supersession()
     importer.record_imported_status()
+    importer.leave_out_sealed_messages()
     importer.queue_for_consolidation()
     importer.import_raw_log(manifest.get("skink.raw_log", []), bundle_origin)
 
@@ -555,6 +605,7 @@ class _Importer:
         self.now = now
         self.provenance = import_provenance()
         self.created: list[CanonicalMemoryRecord] = []
+        self.omitted_text: set[tuple[str, str]] = set()
         self.by_identity: dict[tuple[str, str], list[int]] = {}
         for index, record in enumerate(canonical_store.records):
             origin, identifier, _ = _identity(record, local_origin)
@@ -641,6 +692,7 @@ class _Importer:
         held = [(i, r) for i, r in self._records(key) if not _is_placeholder(r)]
         held_revs = {_identity(r, self.local_origin)[2]: r for _, r in held}
         if _covers(self._tombstones(key), rev):
+            self.omitted_text |= {(origin, text) for text in (obj["body"], *_messages(obj))}
             return {**entry, "outcome": "omitted", "reason": "forgotten at its origin"}
         if rev in held_revs:
             return {**entry, "outcome": "unchanged", "local_id": held_revs[rev].id}
@@ -780,6 +832,21 @@ class _Importer:
                     update={"metadata": {**record.metadata, OMP_META_KEY: imported}}
                 )
 
+    def leave_out_sealed_messages(self) -> None:
+        """An older copy can still hold the message of a memory it's too late
+        to import. It doesn't come in with the others from that message."""
+        created_ids = {record.id for record in self.created}
+        for index, record in enumerate(self.canonical_store.records):
+            if record.id not in created_ids:
+                continue
+            imported = record.metadata[OMP_META_KEY]
+            obj = without_sealed_message(imported["object"], imported["origin"], self.omitted_text)
+            if obj is not imported["object"]:
+                imported = {**imported, "object": obj}
+                self.canonical_store.records[index] = record.model_copy(
+                    update={"metadata": {**record.metadata, OMP_META_KEY: imported}}
+                )
+
     def queue_for_consolidation(self) -> None:
         pending = self.canonical_store.pending_consolidation_ids
         statuses = {record.id: record.status for record in self.canonical_store.records}
@@ -797,6 +864,8 @@ class _Importer:
             if item["metadata"].get("record_type") != "delete_request":
                 continue
             if not isinstance(item.get("id"), str) or not isinstance(item.get("content"), str) or item["id"] in known:
+                continue
+            if (bundle_origin, item["content"]) in self.omitted_text:
                 continue
             self.raw_store.records.append(
                 RawMemoryRecord(

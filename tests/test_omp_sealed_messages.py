@@ -1,0 +1,200 @@
+"""One message can become several memories, and an export carries the message
+with each. Once one of them is sealed, its words mustn't leave with the others."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from omp_validate import validate_export
+from skink_memory.backends import build_memory_system
+from skink_memory.engine import keep
+from skink_memory.memory_list import MemoryList
+from skink_memory.omp_exchange import export_bundle, import_bundle
+from skink_memory.omp_runtime import OmpRuntime
+from skink_memory.provenance import PROVENANCE_META_KEY
+from skink_memory.server import _handle_recall
+
+DOG, DIET, CHESS = "The user's dog is called Biscuit.", "The user is vegetarian.", "The user plays chess."
+MESSAGE = "I'm vegetarian and my dog is called Biscuit."
+FACTS = {MESSAGE: [DIET, DOG], "I play chess.": [CHESS]}
+USER_TURN = {"source": "user_turn", "chat_id": "chat-1", "at": "2026-12-06T10:00:00+00:00", "site": None, "fragment": None}
+
+
+def _memory(storage: Path):
+    return build_memory_system("milamem", storage_dir=storage, llm="none", embedding="st:all-MiniLM-L6-v2")
+
+
+def _seal(storage: Path, body: str) -> None:
+    [obj] = [o for o in export_bundle(storage)["memories"] if o["body"] == body]
+    request = {"identifier": obj["identifier"], "reason": "user_request"}
+    if "origin" in obj:
+        request["origin"] = obj["origin"]
+    assert OmpRuntime(storage, _memory(storage)).forget(request) == {"receipt": {"outcome": "forgotten"}}
+
+
+def _export(storage: Path) -> dict[str, dict]:
+    bundle = export_bundle(storage)
+    assert validate_export(bundle) == []
+    return {obj["body"]: obj for obj in bundle["memories"]}
+
+
+@pytest.fixture
+def store(tmp_path, monkeypatch) -> Path:
+    """Two memories from one message, and one from another."""
+    def judged(**kwargs):
+        asked = json.dumps(kwargs, default=str)
+        facts = next(facts for said, facts in FACTS.items() if said in asked)
+        reply = json.dumps({"keep": True, "facts": facts})
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=reply))])
+
+    monkeypatch.setattr(keep, "completion", judged)
+    storage = tmp_path / "store"
+    memory = _memory(storage)
+    memory._retain_lifecycle.keep_judge = keep.KeepJudgeConfig(enabled=True, llm_model="client")
+    for said in FACTS:
+        memory.retain(content=said, metadata={PROVENANCE_META_KEY: USER_TURN})
+    return storage
+
+
+def test_an_export_leaves_out_the_message_a_sealed_memory_came_from(store):
+    before = _export(store)
+    assert set(before) == {DIET, DOG, CHESS}
+    assert before[DIET]["skink.milamem"]["raw"]["content"] == MESSAGE
+
+    _seal(store, DOG)
+
+    after = _export(store)
+    assert set(after) == {DIET, CHESS}
+    assert "Biscuit" not in json.dumps(export_bundle(store))
+    # The others keep their own words, identity and provenance, and say what's missing.
+    for key in ("identifier", "rev", "created_at", "skink.provenance"):
+        assert after[DIET][key] == before[DIET][key]
+    assert after[DIET]["skink.milamem"]["raw"] is None
+    assert after[DIET]["skink.milamem"]["source_left_out"] == "sealed"
+    # A message with nothing sealed in it still travels whole.
+    assert after[CHESS] == before[CHESS]
+    assert "Biscuit" in (store / "raw.json").read_text(), "sealed, never erased"
+
+
+def test_an_export_without_the_message_imports_and_exports_again(store, tmp_path):
+    _seal(store, DOG)
+    first = export_bundle(store)
+    receipt = import_bundle(first, tmp_path / "copy")
+    assert [entry["outcome"] for entry in receipt] == ["accepted"] * 3  # the tombstone and two memories
+    second = _export(tmp_path / "copy")
+    assert set(second) == {DIET, CHESS}
+    assert second[DIET]["skink.milamem"] == _export(store)[DIET]["skink.milamem"]
+    # The full copy made earlier can't bring it back either.
+    assert "Biscuit" not in json.dumps(export_bundle(tmp_path / "copy"))
+
+
+def test_sealing_an_imported_memory_leaves_out_its_message_too(store, tmp_path):
+    copy = tmp_path / "copy"
+    import_bundle(export_bundle(store), copy)
+    assert _export(copy)[DIET]["skink.milamem"]["raw"]["content"] == MESSAGE
+
+    def seen_by_a_peer() -> str:
+        runtime = OmpRuntime(copy, _memory(copy))
+        [diet] = [o for o in export_bundle(copy)["memories"] if o["body"] == DIET]
+        found = runtime.lookup({"identifier": diet["identifier"], "origin": diet["origin"]})
+        assert [r["memory"]["body"] for r in found["results"]] == [DIET]
+        recalled = runtime.recall({"query": "vegetarian"})
+        assert DIET in [r["memory"]["body"] for r in recalled["results"]]
+        return json.dumps([found, recalled])
+
+    assert "Biscuit" in seen_by_a_peer()
+    _seal(copy, DOG)
+    assert "Biscuit" not in seen_by_a_peer()
+
+    after = _export(copy)
+    assert set(after) == {DIET, CHESS}
+    assert "Biscuit" not in json.dumps(export_bundle(copy))
+    assert after[DIET]["skink.milamem"]["source_left_out"] == "sealed"
+    assert after[CHESS]["skink.milamem"]["raw"]["content"] == "I play chess."
+
+
+@pytest.mark.parametrize("repeat", [MESSAGE, DOG])
+def test_the_raw_log_leaves_out_a_repeat_of_the_sealed_words(store, monkeypatch, repeat):
+    """What the judge doesn't keep is only in the raw log."""
+    no = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps({"keep": False, "facts": []})))])
+    monkeypatch.setattr(keep, "completion", lambda **_: no)
+    memory = _memory(store)
+    memory._retain_lifecycle.keep_judge = keep.KeepJudgeConfig(enabled=True, llm_model="client")
+    memory.retain(content=repeat, metadata={PROVENANCE_META_KEY: USER_TURN})
+    assert repeat in json.dumps(export_bundle(store)["skink.raw_log"])
+    _seal(store, DOG)
+    assert "Biscuit" not in json.dumps(export_bundle(store))
+
+
+def test_an_older_copy_doesnt_bring_the_message_in_with_the_others(store, tmp_path):
+    older = export_bundle(store)
+    _seal(store, DOG)
+    copy = tmp_path / "copy"
+    import_bundle({**export_bundle(store), "memories": []}, copy)  # only the tombstone
+    outcomes = [entry["outcome"] for entry in import_bundle(older, copy)]
+    assert sorted(outcomes) == ["accepted", "accepted", "omitted"]
+    assert set(_export(copy)) == {DIET, CHESS}
+    assert "Biscuit" not in json.dumps(export_bundle(copy))
+
+
+def test_a_backup_restored_into_an_empty_store_seals_the_same_way(store, tmp_path):
+    full, restored = export_bundle(store), tmp_path / "restored"
+    restored.mkdir()
+    (restored / "skink-origin").write_text(full["origin"])
+    import_bundle(full, restored)
+    _seal(restored, DOG)
+    assert set(_export(restored)) == {DIET, CHESS}
+    assert "Biscuit" not in json.dumps(export_bundle(restored))
+
+
+def test_importing_the_shortened_export_again_changes_nothing(store, tmp_path):
+    copy = tmp_path / "copy"
+    import_bundle(export_bundle(store), copy)
+    _seal(store, DOG)
+    for _ in range(2):
+        receipt = import_bundle(export_bundle(store), copy)
+        assert [entry["outcome"] for entry in receipt[1:]] == ["unchanged"] * 2
+    assert "Biscuit" not in json.dumps(export_bundle(copy))
+
+
+def test_sealing_one_revision_leaves_out_the_message_it_came_from(store):
+    """The new wording stays; the old one, and its message, don't go out."""
+    listed = MemoryList(store)
+    [dog] = [m for m in listed.list()["memories"] if m["content"] == DOG]
+    old = _export(store)[DOG]
+    listed.edit(dog["id"], "The user's dog is called Waffle.", USER_TURN, lambda _: True)
+    request = {"identifier": old["identifier"], "rev": old["rev"], "reason": "user_request"}
+    assert OmpRuntime(store, _memory(store)).forget(request) == {"receipt": {"outcome": "forgotten"}}
+    assert set(_export(store)) == {DIET, CHESS, "The user's dog is called Waffle."}
+    assert "Biscuit" not in json.dumps(export_bundle(store))
+
+
+def test_recall_doesnt_return_the_message_beside_the_others(store):
+    def sources() -> dict[str, str | None]:
+        found = _handle_recall(_memory(store), {"query": "vegetarian dog chess", "top_k": 10, "with_source": True})
+        return {entry["content"]: entry.get("source") for entry in found["memories"]}
+
+    assert sources() == {DIET: MESSAGE, DOG: MESSAGE, CHESS: "I play chess."}
+    _seal(store, DOG)
+    assert sources() == {DIET: None, CHESS: "I play chess."}
+
+
+def test_another_stores_tombstone_doesnt_remove_a_message_from_here(store, tmp_path):
+    """The same words in another store are that store's to seal, not ours."""
+    other = tmp_path / "other"
+    import_bundle({**export_bundle(store), "origin": "skink:somewhere-else"}, other)
+    memory = _memory(other)
+    memory._retain_lifecycle.keep_judge = keep.KeepJudgeConfig(enabled=True, llm_model="client")
+    memory.retain(content=MESSAGE, metadata={PROVENANCE_META_KEY: USER_TURN})
+    here = [record["id"] for record in json.loads((other / "raw.json").read_text())["records"] if record["content"] == MESSAGE]
+    assert here, "this store has the message itself"
+    [foreign] = [o for o in export_bundle(store)["memories"] if o["body"] == DOG]
+    import_bundle(
+        {"protocol_version": "0.6.1", "profiles": ["minimal"], "origin": "skink:somewhere-else", "memories": [],
+         "tombstones": [{"identifier": foreign["identifier"], "forgotten_at": "2026-12-07T10:00:00Z"}]},
+        other,
+    )
+    assert here[0] in json.dumps(export_bundle(other))
