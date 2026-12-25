@@ -2,7 +2,7 @@
 
 We compared Skink Memory with stock MilaMem, the engine it comes from, using [HEAMS](https://github.com/milatechtransfer/heams), an evaluation of agent memory by Mila - Quebec AI Institute.
 
-**These scores are from December 20 and 21, 2026, and the engine has changed since.** They were made while the changes merged as [`f6d0b03`](https://github.com/samuelcole/skink-memory/commit/f6d0b03) (the first three columns) and [`5192d26`](https://github.com/samuelcole/skink-memory/commit/5192d26) (the last) were being written, not with today's version.
+**These scores are from December 20 and 21, 2026, and the engine has changed since.** The first three columns were measured for the change merged as [`f6d0b03`](https://github.com/samuelcole/skink-memory/commit/f6d0b03), and the last for [`5192d26`](https://github.com/samuelcole/skink-memory/commit/5192d26). None of them describe today's version.
 
 The column that matters if you run the server is **as shipped**. It scored much lower than stock MilaMem on LoCoMo, BEAM and erasing, and higher on STALE. It was also lower on Evo-Memory, editing, transparency and the retention policy, by amounts that may be noise.
 

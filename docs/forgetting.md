@@ -6,7 +6,7 @@ Five different things can happen to a memory. Only the last one removes its word
 | --- | --- | --- | --- |
 | **Marked** | `memory_forget`, or a request to forget passed to `retain` | Still returns it, with `forgotten: true` | Yes, with `memory_restore` or by typing the same words again |
 | **Replaced** | `memory_edit`, or, with a model attached, a newer statement that contradicts it | Returns the new words only | Not with a command. Say or write the old words again |
-| **Deleted** | The `delete` tool, which picks memories by a question | Never returns it | Not with a command |
+| **Deleted** | The `delete` tool, which finds memories by a query, or by their exact words without a model | Never returns it | Not with a command |
 | **Sealed** | `forget` on the Open Memory Protocol interface, or a tombstone in an import | Never returns it | No |
 | **Erased** | Deleting the storage folder | Has nothing left to find | No |
 

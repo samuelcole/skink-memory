@@ -36,7 +36,7 @@ I live in Porto.
 - `restore` takes back the last `forget`.
 - `quit`, start again, and `list`: it's all still there, in `examples/memory/memory-store/`. Use `--storage <folder>` for another place.
 
-You can also ask in words. `remember Forget what I said about Biscuit.` marks the memories that name Biscuit, and saves the request itself, as "The user asked to forget Biscuit." `recall` can return that sentence, name included, and this client prints it. [What forgetting means](../../docs/forgetting.md) explains the difference.
+You can also ask in words. `remember Forget what I said about Biscuit.` marks the memories that name Biscuit, and saves the request itself, as "The user asked to forget Biscuit." `recall` can return that sentence, name included, and this client can print it. [What forgetting means](../../docs/forgetting.md) explains the difference.
 
 ## Without a model, and with one
 
