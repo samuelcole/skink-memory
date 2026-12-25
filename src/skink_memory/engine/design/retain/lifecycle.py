@@ -331,10 +331,15 @@ def _mark_forgotten(canonical_store: CanonicalMemoryStoreState, request_id: str)
 
 
 def _mark_repeated(
-    runtime: RetainRuntime, canonical_store: CanonicalMemoryStoreState, memories: list[str]
+    runtime: RetainRuntime,
+    canonical_store: CanonicalMemoryStoreState,
+    memories: list[str],
+    metadata: dict[str, Any],
 ) -> bool:
     """Marks what a message asks to forget and states in the same breath, just
-    now or in the same words before. Returns whether there was any."""
+    now or in the same words before. A late one leaves what the user said again
+    since. Returns whether there was any."""
+    typed = said_at(metadata)
     repeats = [fact for fact in memories if any(repeats_request(fact, m) for m in memories)]
     return bool(
         forgotten.mark(
@@ -343,7 +348,13 @@ def _mark_repeated(
                 record.id
                 for record in canonical_store.records
                 if any(runtime._is_duplicate(fact, [record]) for fact in repeats)
+                and (
+                    not LATE.get()
+                    or _said_in(record.metadata, metadata)
+                    or forgotten.stands_since(record) <= typed
+                )
             },
+            at=typed,
         )
     )
 
@@ -676,7 +687,7 @@ class RetainLifecycle:
             if not (dedup_enabled and runtime._is_duplicate(memory, known))
         ]
         if not projected:
-            if (typed and _mark_repeated(runtime, canonical_store, memories)) or said_again:
+            if (typed and _mark_repeated(runtime, canonical_store, memories, raw_record.metadata)) or said_again:
                 runtime._save_canonical_store(canonical_store)
             return raw_only(
                 NOT_JUDGED_BUT_FORGOT
@@ -782,7 +793,13 @@ class RetainLifecycle:
                     ask=model_answers,
                 )
                 _mark_forgotten(canonical_store, canonical_record.id)
-            if LATE.get() and not requests[index]:
+            # What the message itself asks to forget is marked below, and shown
+            # to no model.
+            if (
+                LATE.get()
+                and not requests[index]
+                and not any(repeats_request(memory, m) for m in memories)
+            ):
                 now_there = [r for r in canonical_store.records if r.id in newer_ids]
                 _meet_what_came_since(
                     runtime, canonical_store, canonical_record, now_there, typed_words, self.similarity_floor
@@ -800,7 +817,7 @@ class RetainLifecycle:
                 superseded_ids.remove(record.id)
 
         if typed:
-            _mark_repeated(runtime, canonical_store, memories)
+            _mark_repeated(runtime, canonical_store, memories, raw_record.metadata)
         raw_store.records.append(raw_record)
         runtime._save_raw_store(raw_store)
         runtime._save_canonical_store(canonical_store)

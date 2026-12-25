@@ -24,7 +24,7 @@ from skink_memory.memory_list import MemoryList
 
 from conftest import mcp_client
 from test_forget_on_request import (  # noqa: F401
-    BANK, FORGET_JOB, FORGET_JULIE, JOB, PARTY, SISTER, Memory, late, memory,
+    BANK, DEBT, FORGET_DEBT, FORGET_JOB, FORGET_JULIE, JOB, PARTY, SISTER, Memory, late, memory,
 )
 
 ANNA = "The user's sister is Anna."
@@ -391,3 +391,30 @@ async def test_overtaken_while_waiting(tmp_path) -> None:
         records = json.loads((tmp_path / "canonical.json").read_text())["records"]
     marked = {r["content"]: forgotten.FORGOTTEN_META_KEY in r["metadata"] for r in records}
     assert marked == {"The user asked to forget Karl.": False, "Karl is a vet.": True, "Karl is a baker.": True, "The museum opens at nine.": False}
+
+
+def test_a_late_request_marks_what_it_states_itself(memory: Memory, late, monkeypatch) -> None:
+    """As of when it was typed, and no model compares it with what came since."""
+    memory.day = 4
+    memory.say(JOB)
+    monkeypatch.setattr(same_thing, "judge_same_thing", lambda *args: DEBT in str(args) and pytest.fail("shown"))
+    late(3, "Forget that I'm in debt.", [DEBT, FORGET_DEBT])
+    assert memory.recalled() == {JOB: False, DEBT: True, FORGET_DEBT: False}
+    assert one(memory, DEBT)["metadata"][forgotten.FORGOTTEN_META_KEY]["at"].startswith("2026-11-03")
+
+
+@pytest.mark.parametrize("times", [1, 2])
+def test_a_late_request_leaves_what_was_said_again_since(memory: Memory, late, times) -> None:
+    memory.day = 4
+    memory.say(DEBT)
+    for _ in range(times):
+        late(3, "Forget that I'm in debt.", [DEBT, FORGET_DEBT])
+        assert memory.recalled() == {DEBT: False, FORGET_DEBT: False}
+
+
+def test_a_late_request_marks_what_was_said_before(memory: Memory, late) -> None:
+    memory.say(DEBT)
+    memory.day = 4
+    memory.say(JOB)
+    late(3, "Forget that I'm in debt.", [DEBT, FORGET_DEBT])
+    assert memory.recalled() == {JOB: False, DEBT: True, FORGET_DEBT: False}
