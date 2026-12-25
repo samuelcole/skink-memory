@@ -10,7 +10,7 @@ uv run --no-sync python -m pytest -q tests/test_examples_memory.py
 uv run --no-sync python -m pytest -q
 ```
 
-The first test file uses the example the way a person would, and takes a minute or two. The whole suite takes 10 minutes or more. Both use a real server and a real embedding model, which the first run downloads. Neither needs an API key.
+The first test file uses the example the way a person would, and takes a minute or two. The whole suite can take more than half an hour. Both use a real server and a real embedding model, which the first run downloads. Neither needs an API key.
 
 ## Pull requests
 
