@@ -11,6 +11,7 @@ import pytest
 from omp_validate import validate_export
 from skink_memory.backends import build_memory_system
 from skink_memory.engine import keep
+from skink_memory.memory_list import MemoryList
 from skink_memory.omp_exchange import export_bundle, import_bundle
 from skink_memory.omp_runtime import OmpRuntime
 from skink_memory.provenance import PROVENANCE_META_KEY
@@ -95,7 +96,18 @@ def test_sealing_an_imported_memory_leaves_out_its_message_too(store, tmp_path):
     import_bundle(export_bundle(store), copy)
     assert _export(copy)[DIET]["skink.milamem"]["raw"]["content"] == MESSAGE
 
+    def seen_by_a_peer() -> str:
+        runtime = OmpRuntime(copy, _memory(copy))
+        [diet] = [o for o in export_bundle(copy)["memories"] if o["body"] == DIET]
+        found = runtime.lookup({"identifier": diet["identifier"], "origin": diet["origin"]})
+        assert [r["memory"]["body"] for r in found["results"]] == [DIET]
+        recalled = runtime.recall({"query": "vegetarian"})
+        assert DIET in [r["memory"]["body"] for r in recalled["results"]]
+        return json.dumps([found, recalled])
+
+    assert "Biscuit" in seen_by_a_peer()
     _seal(copy, DOG)
+    assert "Biscuit" not in seen_by_a_peer()
 
     after = _export(copy)
     assert set(after) == {DIET, CHESS}
@@ -126,6 +138,38 @@ def test_an_older_copy_doesnt_bring_the_message_in_with_the_others(store, tmp_pa
     assert sorted(outcomes) == ["accepted", "accepted", "omitted"]
     assert set(_export(copy)) == {DIET, CHESS}
     assert "Biscuit" not in json.dumps(export_bundle(copy))
+
+
+def test_a_backup_restored_into_an_empty_store_seals_the_same_way(store, tmp_path):
+    full, restored = export_bundle(store), tmp_path / "restored"
+    restored.mkdir()
+    (restored / "skink-origin").write_text(full["origin"])
+    import_bundle(full, restored)
+    _seal(restored, DOG)
+    assert set(_export(restored)) == {DIET, CHESS}
+    assert "Biscuit" not in json.dumps(export_bundle(restored))
+
+
+def test_importing_the_shortened_export_again_changes_nothing(store, tmp_path):
+    copy = tmp_path / "copy"
+    import_bundle(export_bundle(store), copy)
+    _seal(store, DOG)
+    for _ in range(2):
+        receipt = import_bundle(export_bundle(store), copy)
+        assert [entry["outcome"] for entry in receipt[1:]] == ["unchanged"] * 2
+    assert "Biscuit" not in json.dumps(export_bundle(copy))
+
+
+def test_sealing_one_revision_leaves_out_the_message_it_came_from(store):
+    """The new wording stays; the old one, and its message, don't go out."""
+    listed = MemoryList(store)
+    [dog] = [m for m in listed.list()["memories"] if m["content"] == DOG]
+    old = _export(store)[DOG]
+    listed.edit(dog["id"], "The user's dog is called Waffle.", USER_TURN, lambda _: True)
+    request = {"identifier": old["identifier"], "rev": old["rev"], "reason": "user_request"}
+    assert OmpRuntime(store, _memory(store)).forget(request) == {"receipt": {"outcome": "forgotten"}}
+    assert set(_export(store)) == {DIET, CHESS, "The user's dog is called Waffle."}
+    assert "Biscuit" not in json.dumps(export_bundle(store))
 
 
 def test_recall_doesnt_return_the_message_beside_the_others(store):

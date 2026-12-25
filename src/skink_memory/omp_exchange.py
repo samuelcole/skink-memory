@@ -206,7 +206,10 @@ def _messages(obj: dict[str, Any]) -> set[str]:
     return _said_in(held.get("canonical"), held.get("raw")) if isinstance(held, dict) else set()
 
 
-def _without_message(obj: dict[str, Any]) -> dict[str, Any]:
+def without_sealed_message(obj: dict[str, Any], origin: str, sealed: set[tuple[str, str]]) -> dict[str, Any]:
+    """The memory object, less its message if a sealed memory shares it."""
+    if not any((origin, text) in sealed for text in _messages(obj)):
+        return obj
     held = {**obj[ENGINE_KEY], "raw": None, "source_left_out": "sealed"}
     canonical = held.get("canonical")
     if isinstance(canonical, dict) and isinstance(canonical.get("metadata"), dict):
@@ -267,9 +270,7 @@ def export_bundle(storage_dir: Path, *, now: datetime | None = None) -> dict[str
         obj = _export_record(record, raw_by_id.get(record.raw_source_id), links, identities, origin, exported_at)
         if identities[record.id] in parents_by_rev:
             obj["ancestors"] = _ancestors(identities[record.id], parents_by_rev)
-        if any((identities[record.id][0], text) in sealed_text for text in _messages(obj)):
-            obj = _without_message(obj)
-        memories.append(obj)
+        memories.append(without_sealed_message(obj, identities[record.id][0], sealed_text))
     map_objects = [
         *export_maps(AgentMapStore(storage_dir), origin, PROTOCOL_VERSION),
         *export_maps(SiteToolStore(storage_dir), origin, PROTOCOL_VERSION),
@@ -839,8 +840,9 @@ class _Importer:
             if record.id not in created_ids:
                 continue
             imported = record.metadata[OMP_META_KEY]
-            if any((imported["origin"], text) in self.omitted_text for text in _messages(imported["object"])):
-                imported = {**imported, "object": _without_message(imported["object"])}
+            obj = without_sealed_message(imported["object"], imported["origin"], self.omitted_text)
+            if obj is not imported["object"]:
+                imported = {**imported, "object": obj}
                 self.canonical_store.records[index] = record.model_copy(
                     update={"metadata": {**record.metadata, OMP_META_KEY: imported}}
                 )
