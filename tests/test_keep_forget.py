@@ -113,13 +113,31 @@ def test_the_request_is_written_once_and_names_what_to_forget(model) -> None:
         ("Forget Mr. Pike.", "Mr. Pike"),
         ("Please forget Mrs. Lund. Thanks.", "Mrs. Lund"),
         ("Forget Prof. Hall.", "Prof. Hall"),
-        ("Forget that Dr. Aalto is my therapist.", "their therapist is Dr. Aalto"),
+        ("Forget what I said about Mr. Pike.", "Mr. Pike"),
     ],
 )
 def test_a_name_is_not_cut_at_its_full_stop(model, message, what) -> None:
     """Our rule takes it for the end of the sentence. The model doesn't."""
     asked = f"The user asked to forget {what}."
     assert judge_keep(message, model({"keep": True, "facts": [asked]})).facts == [asked]
+
+
+@pytest.mark.parametrize(
+    ("message", "theirs", "saved"),
+    [
+        ("Forget Mr. Pike. Forget Mr. Lee.", ["Mr. Pike.", "Mr. Lee."], ["Mr. Pike.", "Mr. Lee."]),
+        ("Forget what I said about Mr. Pike.", ["what they said about Mr. Pike."], ["Mr. Pike."]),
+        ("Forget that Dr. Aalto is my therapist.", ["their therapist is Dr. Aalto."], ["that Dr. Aalto."]),
+        ("Forget J.R.\nForget J.R. Smith.", ["J.R.", "J.R. Smith."], ["J.R.", "J.R. Smith."]),
+        ("Forget Ann. Forget Karl.", ["Ann. The user asked to forget Karl."], ["Ann.", "Karl."]),
+        ("Forget Karl. And the trip Karl and I took should go too.", ["Karl", "the trip Karl and they took."],
+         ["Karl", "the trip Karl and they took."]),
+    ],
+)
+def test_no_request_is_lost_to_another(model, message, theirs, saved) -> None:
+    asked = [f"The user asked to forget {what}" for what in theirs]
+    verdict = judge_keep(message, model({"keep": True, "facts": asked}))
+    assert verdict.facts == [f"The user asked to forget {what}" for what in saved]
 
 
 @pytest.mark.parametrize(
