@@ -73,8 +73,10 @@ def _export_parser() -> argparse.ArgumentParser:
 
 def _write_export(out: Path, text: str) -> None:
     target = out.resolve()  # a link stays a link
-    # A pipe or a terminal has no file to replace.
-    if out.exists() and not out.is_file() or str(out).startswith("/dev/"):
+    # A pipe or a terminal has no file to replace, and nor has this process's own
+    # output, whatever the shell sent it to.
+    own = str(out).startswith(("/dev/stdout", "/dev/stderr", "/dev/fd/", "/proc/self/fd/"))
+    if own or out.exists() and not out.is_file():
         out.write_text(text, encoding="utf-8")
     else:
         write_private(target, text)

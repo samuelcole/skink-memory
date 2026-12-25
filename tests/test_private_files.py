@@ -118,12 +118,45 @@ def test_a_folder_that_cannot_be_read_stops_nothing(tmp_path, capsys):
 
     storage = tmp_path / "store"
     (storage / "agent-maps").mkdir(parents=True)
+    (storage / "canonical.embeddings.json").write_text("{}")
+    storage.chmod(0o755)
     (storage / "agent-maps").chmod(0)
     try:
         open_storage(storage)
     finally:
         (storage / "agent-maps").chmod(0o700)
     assert _mode(storage) == 0o700 and "agent-maps" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("there", [[], ["raw.json"], ["photo.jpg", "writer.lock", "skink-origin"]])
+def test_a_folder_that_is_no_store_keeps_its_permissions(tmp_path, there):
+    from skink_memory.private_files import open_storage
+
+    folder = tmp_path / "shared"
+    folder.mkdir()
+    for name in there:
+        (folder / name).write_text("{}")
+    open_storage(folder)
+    assert _mode(folder) == 0o755 and all(_mode(folder / name) == 0o644 for name in there)
+
+
+@pytest.mark.parametrize("folder", ["agent-maps", "site-tools"])
+def test_a_store_with_only_maps_is_tightened(tmp_path, folder):
+    from skink_memory.private_files import open_storage
+
+    (tmp_path / "store" / folder).mkdir(parents=True)
+    (tmp_path / "store" / folder / f"{'a' * 32}.json").write_text("{}")
+    open_storage(tmp_path / "store")
+    assert _open_to_others(tmp_path / "store") == []
+
+
+def test_a_disk_that_ignores_permissions_is_named(tmp_path, monkeypatch, capsys):
+    from skink_memory.private_files import open_storage
+
+    (tmp_path / "canonical.embeddings.json").write_text("{}")
+    monkeypatch.setattr(Path, "chmod", lambda *_, **__: None)
+    open_storage(tmp_path)
+    assert "canonical.embeddings.json" in capsys.readouterr().err
 
 
 def test_tightening_never_follows_a_link_out_of_the_store(tmp_path):

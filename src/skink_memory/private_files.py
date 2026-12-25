@@ -5,9 +5,9 @@ They're made that way: a file that's tightened after it's written could have
 been opened by someone else in between. An older store is tightened when it's
 opened, its folder first, which already keeps everyone else out of the rest.
 
-On Windows these permissions don't exist. Python gives a folder made here to its
-owner, administrators and the system alone, and files get what their folder has.
-An older folder there keeps the access it had.
+On Windows these permissions don't exist, and files and folders get the access of
+the folder they're in. In a person's own profile, that's the person,
+administrators and the system.
 """
 
 from __future__ import annotations
@@ -26,7 +26,10 @@ _MAP_FILE = re.compile(r"[0-9a-f]{32}\.(json|tmp)")
 
 def private_dir(path: Path) -> None:
     """Makes the folder if it isn't there. One that is stays as it was."""
-    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # On Windows, Python would turn 0o700 into an access list that names its owner
+    # but not the person. What's saved there as an administrator can belong to all
+    # administrators, and the person couldn't read it afterwards.
+    path.mkdir(mode=0o777 if os.name == "nt" else 0o700, parents=True, exist_ok=True)
 
 
 def write_private(path: Path, data: str | bytes) -> None:
@@ -52,23 +55,38 @@ def append_private(path: Path, text: str) -> None:
 
 
 def open_storage(storage: Path) -> None:
-    """Makes the storage folder, or tightens one from before. Only the folder and
-    the files skink-memory keeps there: any others aren't its to change."""
+    """Makes the storage folder, or tightens a store from before. Only the folder
+    and the files skink-memory keeps there: any others aren't its to change, and
+    nor is a folder that only happens to be named as the storage."""
     private_dir(storage)
     if os.name == "nt":
         return
     storage = storage.resolve()  # a link to it is as good as its name
-    ours = [storage]
+    ours, maps = [storage], False
     for name in ("raw.json", "canonical.json", "canonical.embeddings.json", "skink-origin", "omp-idempotency.json", "writer.lock"):
         ours.append(storage / name)
     for folder in (storage / "agent-maps", storage / "site-tools"):
         try:
             if folder.is_dir() and not folder.is_symlink():
-                ours += [folder, *(path for path in folder.iterdir() if _MAP_FILE.fullmatch(path.name))]
+                found = [path for path in folder.iterdir() if _MAP_FILE.fullmatch(path.name)]
+                maps = maps or bool(found)
+                ours += [folder, *found]
         except OSError as error:
             _refused(folder, error)
+    if not maps and not _holds_memories(storage):
+        return
     for path in ours:
         _tighten(path)
+
+
+def _holds_memories(storage: Path) -> bool:
+    """By names that nothing else is likely to use. `raw.json` alone could be
+    anyone's, and an export leaves a lock and an origin in any folder it's given."""
+    return (
+        all(os.path.lexists(storage / name) for name in ("raw.json", "canonical.json"))
+        or os.path.lexists(storage / "canonical.embeddings.json")
+        or os.path.lexists(storage / "omp-idempotency.json")
+    )
 
 
 def _tighten(path: Path) -> None:
@@ -77,6 +95,8 @@ def _tighten(path: Path) -> None:
         # A link's own permissions mean nothing, and what it leads to isn't here.
         if not stat.S_ISLNK(found.st_mode) and found.st_mode & _FOR_OTHERS:
             path.chmod(stat.S_IMODE(found.st_mode) & ~_FOR_OTHERS)
+            if path.lstat().st_mode & _FOR_OTHERS:
+                raise OSError("this disk doesn't keep permissions")
     except FileNotFoundError:
         pass  # not written yet
     except OSError as error:
