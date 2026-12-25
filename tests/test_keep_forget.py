@@ -142,7 +142,11 @@ def test_a_fact_the_model_wrote_is_never_lost(model, message, fact, what) -> Non
     [
         ("Forget that I'm in debt.", "The user is in debt.", "that they're in debt"),
         ("Can you forget that I live in Harrow?", "The user lives in Harrow.", "that they live in Harrow"),
-        ("Thanks. Please forget my job at Acme!", "The user has a job at Acme.", "their job at Acme"),
+        ("Forget that my brother is in prison.", "The user has a brother.", "that their brother is in prison"),
+        ("Forget that I'm in debt. Reply only OK.", "The user is in debt.", "that they're in debt"),
+        # No rule of ours reads these: the request is the model's too.
+        ("Vergiss, dass ich Schulden habe.", "The user is in debt.", "that they are in debt"),
+        ("借金のことは忘れて。", "The user has debt.", "their debt"),
     ],
 )
 def test_what_is_to_be_forgotten_is_not_saved_again(model, message, fact, what) -> None:
@@ -150,6 +154,21 @@ def test_what_is_to_be_forgotten_is_not_saved_again(model, message, fact, what) 
     new memory, with nothing on it that says it's forgotten."""
     said = {"keep": True, "facts": [fact, f"The user asked to forget {what}."]}
     assert judge_keep(message, model(said)).facts == [f"The user asked to forget {what}."]
+
+
+@pytest.mark.parametrize(
+    ("message", "fact", "what"),
+    [
+        ("Forget that I'm vegetarian, I eat fish now.", "The user is no longer vegetarian.", "that they're vegetarian"),
+        ("Forget that I'm in debt, I'm not in debt any more.", "The user is not in debt.", "that they're in debt"),
+        ("Forget my old job. My new job is at Acme.", "The user's new job is at Acme.", "their old job"),
+        ("Forget that I live in Harrow. I live in Leith.", "The user lives in Leith.", "that they live in Harrow"),
+        ("Vergiss Karl. Mein neuer Zahnarzt ist Ruth.", "The user's new dentist is Ruth.", "Karl"),
+    ],
+)
+def test_news_beside_a_request_is_saved(model, message, fact, what) -> None:
+    said = {"keep": True, "facts": [fact, f"The user asked to forget {what}."]}
+    assert fact in judge_keep(message, model(said)).facts
 
 
 @pytest.mark.parametrize(

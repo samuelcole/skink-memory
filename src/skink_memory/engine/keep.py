@@ -134,6 +134,14 @@ def judge_keep(content: str, config: KeepJudgeConfig) -> KeepVerdict:
         verdict = verdict.model_copy(update={"keep": bool(facts), "facts": facts})
         content = rest
     requests, nothing_else = _requests_to_forget(content)
+    told = verdict.facts
+    # The rule's own request can have news in it: "Forget Karl, Ruth is my ...".
+    asked = [fact for fact in told if fact.startswith(ASKED_TO_FORGET)] or [
+        request for request in requests if "," not in request
+    ]
+    verdict = verdict.model_copy(
+        update={"facts": [fact for fact in told if not _only_repeats(fact, asked)]}
+    )
     if not requests:
         return verdict
     theirs = [fact for fact in verdict.facts if fact.startswith(ASKED_TO_FORGET)]
@@ -142,15 +150,38 @@ def judge_keep(content: str, config: KeepJudgeConfig) -> KeepVerdict:
     if len(theirs) > len(requests) or (theirs and verdict.secrets):
         requests = theirs
     facts = [fact for fact in verdict.facts if fact not in theirs]
-    # A message that only asks to forget something states nothing. The model often
-    # writes down what it names all the same, and that would be a new memory, not a
-    # forgotten one. Behind a comma there may be news: "Forget Karl, Ruth is ...".
-    if nothing_else and not any("," in request for request in requests):
-        facts = []
     # Without facts the message itself is the memory, so what else it says stays.
-    if verdict.keep and not verdict.facts and not nothing_else:
+    if verdict.keep and not told and not nothing_else:
         facts = [content]
     return verdict.model_copy(update={"keep": True, "facts": _distinct([*facts, *requests])})
+
+
+# What a fact can have beside the words of a request without saying more than it:
+# "The user is in debt." and "... to forget that they're in debt."
+_SAYS_NO_MORE = frozenset("the user s is are was were has have had a an named might".split())
+
+
+def _only_repeats(fact: str, requests: list[str]) -> bool:
+    """Whether a fact the model wrote says only what a request beside it asks to
+    forget. Saved, it would be a new memory, with nothing on it that says it's
+    forgotten. Both are the model's own sentences, so in English whatever the
+    language of the message."""
+    if fact.startswith(ASKED_TO_FORGET):
+        return False
+    words = set(re.findall(r"\w+", fact.casefold())) - _SAYS_NO_MORE
+    return bool(words) and any(
+        all(any(_same_word(word, other) for other in asked) for word in words)
+        for asked in (
+            re.findall(r"\w+", request.removeprefix(ASKED_TO_FORGET).casefold())
+            for request in requests
+        )
+    )
+
+
+def _same_word(one: str, other: str) -> bool:
+    """The same word, or with another ending: "lives" and "live"."""
+    short, long = sorted((one, other), key=len)
+    return one == other or (len(short) >= 3 and len(long) - len(short) <= 2 and long.startswith(short))
 
 
 def tells_no_secret(content: str, config: KeepJudgeConfig) -> bool:
