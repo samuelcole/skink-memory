@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from skink_memory.engine import consolidation, recall_strategies, same_thing
+from skink_memory.engine import consolidation, keep, recall_strategies, same_thing
 from skink_memory.engine.consolidation import ConsolidationVerdict
 from skink_memory.engine.design.retain import lifecycle as retain_lifecycle
 from skink_memory.engine.forgotten import FORGOTTEN_META_KEY
@@ -92,6 +92,35 @@ def test_someone_named_is_marked_without_a_model(
     monkeypatch.setattr(same_thing, "judge_same_thing", no_model)
     memory.say(PARTY, SISTER, FORGET_JULIE)
     assert memory.recalled() == {PARTY: True, SISTER: False, FORGET_JULIE: False}
+
+
+def test_the_model_repeating_what_to_forget_leaves_the_mark(
+    memory: Memory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Saved again, it would count as said again."""
+    monkeypatch.setattr(
+        keep, "_verdict", lambda content, config: KeepVerdict(keep=True, facts=facts[content])
+    )
+    memory.engine._retain_lifecycle.keep_judge = KeepJudgeConfig(enabled=True)
+    debt, asked = "The user is in debt.", "The user asked to forget that they're in debt."
+    facts = {"I'm in debt.": [debt], "Forget that I'm in debt.": [debt, asked]}
+    memory.about[asked] = {debt}
+    memory.say(*facts)
+    assert memory.recalled() == {debt: True, asked: False}
+
+
+def test_forgetting_one_mr_leaves_the_others(
+    memory: Memory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pike, lee = "Mr. Pike is the user's boss.", "Mr. Lee is the user's dentist."
+    asked = "The user asked to forget Mr. Pike."
+    facts = {"My boss is Mr. Pike.": [pike], "My dentist is Mr. Lee.": [lee], "Forget Mr. Pike.": [asked]}
+    monkeypatch.setattr(
+        keep, "_verdict", lambda content, config: KeepVerdict(keep=True, facts=facts[content])
+    )
+    memory.engine._retain_lifecycle.keep_judge = KeepJudgeConfig(enabled=True)
+    memory.say(*facts)
+    assert memory.recalled() == {pike: True, lee: False, asked: False}
 
 
 def test_saying_it_again_clears_the_mark(memory: Memory) -> None:

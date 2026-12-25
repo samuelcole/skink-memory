@@ -135,10 +135,7 @@ def judge_keep(content: str, config: KeepJudgeConfig) -> KeepVerdict:
         content = rest
     requests, nothing_else = _requests_to_forget(content)
     told = verdict.facts
-    # The rule's own request can have news in it: "Forget Karl, Ruth is my ...".
-    asked = [fact for fact in told if fact.startswith(ASKED_TO_FORGET)] or [
-        request for request in requests if "," not in request
-    ]
+    asked = [fact for fact in told if fact.startswith(ASKED_TO_FORGET)]
     verdict = verdict.model_copy(
         update={"facts": [fact for fact in told if not _only_repeats(fact, asked)]}
     )
@@ -156,32 +153,39 @@ def judge_keep(content: str, config: KeepJudgeConfig) -> KeepVerdict:
     return verdict.model_copy(update={"keep": True, "facts": _distinct([*facts, *requests])})
 
 
-# What a fact can have beside the words of a request without saying more than it:
-# "The user is in debt." and "... to forget that they're in debt."
-_SAYS_NO_MORE = frozenset("the user s be is are was were has have had a an named who might".split())
-_ENDING = re.compile(r"(?<=\w\w)(?:ing|ed|es|e|s)$")
+# Words that don't count when a fact is compared with a request: "The user is in
+# debt." and "The user asked to forget that they're in debt."
+_SMALL_WORDS = frozenset("the user s be is are was were has have had a an named who might".split())
+# With one of these, or a comma, a request can hold the opposite, or news.
+_TURNS = re.compile(r",|n't\b|\b(?:not|no|never|but|except)\b", re.IGNORECASE)
+_ENDING = re.compile(r"(?<=[a-z][a-z])(?:ing|ed|es|e|s)$")
 
 
 def _only_repeats(fact: str, requests: list[str]) -> bool:
-    """Whether a fact the model wrote says only what a request beside it asks to
-    forget. Saved, it would be a new memory, with nothing on it that says it's
-    forgotten. Both are the model's own sentences, so in English whatever the
-    language of the message."""
-    if fact.startswith(ASKED_TO_FORGET):
+    """Whether a fact says only what a request beside it asks to forget: its
+    words are in the request, in the same order. Saved, it would be a new
+    memory, with nothing on it that says it's forgotten. The model wrote both,
+    so they're in English whatever the language of the message. If in doubt the
+    fact is saved: it may be news."""
+    words = [word for word in re.findall(r"\w+", fact) if word.lower() not in _SMALL_WORDS]
+    if not words or fact.startswith(ASKED_TO_FORGET):
         return False
-    words = set(re.findall(r"\w+", fact.casefold())) - _SAYS_NO_MORE
-    return bool(words) and any(
-        all(any(_same_word(word, other) for other in asked) for word in words)
-        for asked in (
-            re.findall(r"\w+", request.removeprefix(ASKED_TO_FORGET).casefold())
-            for request in requests
-        )
-    )
+    for request in requests:
+        what = request.removeprefix(ASKED_TO_FORGET)
+        if _TURNS.search(what.replace("’", "'")):
+            continue
+        rest = iter(re.findall(r"\w+", what))
+        if all(any(_same_word(word, other) for other in rest) for word in words):
+            return True
+    return False
 
 
 def _same_word(one: str, other: str) -> bool:
-    """The same word, or with another ending: "lives", "live" and "living"."""
-    return one == other or _ENDING.sub("", one) == _ENDING.sub("", other)
+    """The same word, or with another ending: "lives", "live" and "living". Not
+    a name: "Ann" isn't "Anne"."""
+    return one == other or (
+        one.islower() and other.islower() and _ENDING.sub("", one) == _ENDING.sub("", other)
+    )
 
 
 def tells_no_secret(content: str, config: KeepJudgeConfig) -> bool:
@@ -298,8 +302,13 @@ _NOT_A_MEMORY = re.compile(
     r"|to\s.*|(?:what|whatever|everything|that)\s+i\s+(?:just\s+)?(?:said|asked|wrote|typed)\b.*",
     re.IGNORECASE | re.DOTALL,
 )
-# Not after an initial, as in "J.R. Smith".
-_SENTENCE_END = re.compile(r"(?<!\b[A-Z]\.)(?<=[.!?])\s+|\n+")
+# Not after an initial, as in "J.R. Smith", or two or three letters without a
+# vowel, as in "Mr. Pike" and "Mrs. Lund".
+_NO_VOWELS = "[A-Za-z][b-df-hj-np-tv-xz]"
+_SENTENCE_END = re.compile(
+    rf"(?<!\b[A-Z]\.)(?<!\b{_NO_VOWELS}\.)(?<!\b{_NO_VOWELS}[b-df-hj-np-tv-xz]\.)"
+    r"(?<=[.!?])\s+|\n+"
+)
 _SUBJECT = r"(?:i|i'm|i've|i'll|i'd|we|he|she|they|it|it's)\b"
 # "Forget Karl, I'm done with him", but not "forget Karl, Devon and Ann".
 _CLAUSE = re.compile(

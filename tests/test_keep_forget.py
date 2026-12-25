@@ -45,6 +45,11 @@ ASKED = [
     ("Forget Karl and my old job.", "Karl and their old job"),
     ("Forget the trip Karl and I took.", "the trip Karl and they took"),
     ("Forget please Karl.", "Karl"),
+    # The stop in "Mr." ends no sentence. "Mr" alone would be every Mr. there is.
+    ("Forget Mr. Pike.", "Mr. Pike"),
+    ("Please forget Mrs. Lund. Thanks.", "Mrs. Lund"),
+    ("forget dr. aalto", "dr. aalto"),
+    ("Forget St. Ives.", "St. Ives"),
 ]
 NOT_ASKED = [
     "I don't like cedar any more. Forget it.",
@@ -143,6 +148,7 @@ def test_a_fact_the_model_wrote_is_never_lost(model, message, fact, what) -> Non
         ("Forget that I'm in debt.", "The user is in debt.", "that they're in debt"),
         ("Can you forget that I live in Harrow?", "The user lives in Harrow.", "that they live in Harrow"),
         ("Forget that my brother is in prison.", "The user has a brother.", "that their brother is in prison"),
+        ("Forget that my brother is in prison.", "The user has a brother who is in prison.", "that their brother is in prison"),
         ("Forget that I'm in debt. Reply only OK.", "The user is in debt.", "that they're in debt"),
         ("Forget that I'm moving to Cork in May.", "The user might move to Cork in May.", "that they're moving to Cork in May"),
         # No rule of ours reads these: the request is the model's too.
@@ -165,12 +171,35 @@ def test_what_is_to_be_forgotten_is_not_saved_again(model, message, fact, what) 
         ("Forget my old job. My new job is at Acme.", "The user's new job is at Acme.", "their old job"),
         ("Forget that I live in Harrow. I live in Leith.", "The user lives in Leith.", "that they live in Harrow"),
         ("Forget that I live in Leigh. I live in Leith.", "The user lives in Leith.", "that they live in Leigh"),
+        # In the words of the request, but news.
+        ("Forget that Omar owes me money, I owe him money.", "The user owes Omar money.", "that Omar owes them money"),
+        ("Forget that I moved from Cork to Leith. I moved from Leith to Cork.", "The user moved from Leith to Cork.", "that they moved from Cork to Leith"),
+        ("Forget that Karl is Ruth's dentist, he's my dentist.", "The user's dentist is Karl.", "that Karl is Ruth's dentist"),
+        ("Forget that I'm not allergic to nuts, I am allergic.", "The user is allergic to nuts.", "that they're not allergic to nuts"),
+        ("Forget that I don't eat meat. I eat meat now.", "The user eats meat.", "that they don't eat meat"),
+        ("Forget that I no longer work at Acme. I do work at Acme.", "The user works at Acme.", "that they no longer work at Acme"),
+        ("Forget that my name is Ann, it's Anne.", "The user's name is Anne.", "that their name is Ann"),
+        ("Forget that my dentist is Jon. My dentist is Jones.", "The user's dentist is Jones.", "that their dentist is Jon"),
+        ("Forget my old address, I moved to Leith.", "The user moved to Leith.", "their old address, they moved to Leith"),
+        ("Forget everything about my family except that my sister is allergic to nuts.", "The user's sister is allergic to nuts.", "everything about their family except that their sister is allergic to nuts"),
         ("Vergiss Karl. Mein neuer Zahnarzt ist Ruth.", "The user's new dentist is Ruth.", "Karl"),
     ],
 )
 def test_news_beside_a_request_is_saved(model, message, fact, what) -> None:
     said = {"keep": True, "facts": [fact, f"The user asked to forget {what}."]}
     assert fact in judge_keep(message, model(said)).facts
+
+
+@pytest.mark.parametrize(
+    ("message", "fact"),
+    [
+        ("Forget Karl and I moved to Leith.", "The user moved to Leith."),
+        ("Forget all about Karl but remember my dentist is Ruth.", "The user's dentist is Ruth."),
+    ],
+)
+def test_a_fact_is_only_compared_with_the_models_own_request(model, message, fact) -> None:
+    """The request our rule writes can hold the rest of the message."""
+    assert fact in judge_keep(message, model({"keep": True, "facts": [fact]})).facts
 
 
 @pytest.mark.parametrize(
