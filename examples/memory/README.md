@@ -3,11 +3,11 @@
 [`memory.py`](memory.py) starts a skink-memory server and talks to it over MCP. Run it from the repository root:
 
 ```sh
-uv sync --frozen --managed-python --python 3.12 --no-dev
+uv sync --frozen --python ">=3.12.6,<3.13" --no-dev
 uv run --no-sync python examples/memory/memory.py
 ```
 
-It takes some seconds to start, and prints a few lines about loading a model first.
+It takes some seconds to start, and prints a few lines about loading a model first. One may ask you to set an `HF_TOKEN`. You don't need one.
 
 ```
 > remember I prefer taking the train.

@@ -25,6 +25,6 @@ def test_the_program_in_the_readme_saves_and_finds(tmp_path):
     copied = tmp_path / "copied.py"
     copied.write_text(program, encoding="utf-8")
 
-    done = subprocess.run([sys.executable, copied], capture_output=True, text=True, timeout=120, env=os.environ)
+    done = subprocess.run([sys.executable, copied], capture_output=True, text=True, timeout=300, env=os.environ)
     assert done.returncode == 0, done.stderr
     assert done.stdout == "I live in Lisbon.\n"

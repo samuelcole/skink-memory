@@ -39,7 +39,7 @@ The column that matters if you run the server is **as shipped**. It scored much 
 This costs about $30 to $40 in OpenAI usage. `--scale smoke`, without `--limit`, costs about $1 and only shows that it works.
 
 ```sh
-uv sync --frozen --managed-python --python 3.12
+uv sync --frozen --python ">=3.12.6,<3.13"
 OPENAI_API_KEY=... uv run --no-sync python -m skink_memory.benchmarks.heams_report \
     --scale full --limit 20 --output-dir ./heams-limit20
 ```
@@ -51,7 +51,7 @@ Evo-Memory also needs an `HF_TOKEN` with access to GPQA. The options are explain
 One command runs [HEAMS](https://github.com/milatechtransfer/heams)'s benchmarks against this engine and stock MilaMem, side by side:
 
 ```sh
-uv sync --frozen --managed-python --python 3.12
+uv sync --frozen --python ">=3.12.6,<3.13"
 OPENAI_API_KEY=... uv run --no-sync python -m skink_memory.benchmarks.heams_report \
     --scale smoke --output-dir ./heams-smoke
 ```
