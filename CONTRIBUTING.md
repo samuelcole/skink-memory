@@ -5,7 +5,7 @@ Bug reports, questions and pull requests are welcome on GitHub. For a new tool, 
 ## Set up and test
 
 ```sh
-uv sync --frozen --python 3.12
+uv sync --frozen --python ">=3.12.6,<3.13"
 uv run --no-sync python -m pytest -q tests/test_examples_memory.py
 uv run --no-sync python -m pytest -q
 ```
