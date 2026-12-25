@@ -32,7 +32,9 @@ CHECKED_ONLY: ContextVar[bool] = ContextVar("checked_only", default=False)
 # Only what it asks to forget still counts, and not for anything newer.
 LATE: ContextVar[bool] = ContextVar("late", default=False)
 
-# A small model copies names from the examples, so the ones here are rare.
+# A small model copies its examples. One that began "My cousin Ottoline" often
+# made a cousin of someone a message named, so none here says who a named person
+# is to the user.
 KEEP_SYSTEM_PROMPT = (
     "You decide whether a message a person typed to their assistant should be "
     "remembered about them. Keep it when it states something about the "
@@ -51,15 +53,14 @@ KEEP_SYSTEM_PROMPT = (
     "message, list each thing it states about the person as its own short "
     "sentence in the third person, such as \"The user is vegetarian.\", leaving "
     "out the rest of the message. Write only what the message says; don't "
-    "guess, and keep any doubt it expresses, such as \"might\". Whatever "
-    "language they write in, when told to forget something, keep it and write "
-    "that the user asked to forget it, such as \"The "
-    "user asked to forget their old job.\"; it doesn't mean the opposite is "
-    "true. Leave nothing out that it says about the people in their life: "
-    "\"My cousin Ottoline starts at Leeds in May\" is two facts, \"The user's "
-    "cousin is Ottoline.\" and \"Ottoline starts at Leeds in May.\" Never write down a password, "
-    "a PIN or any other secret code, or a card, account or ID number, nor part "
-    "of one, even when told to remember or forget it. List each one in "
+    "guess, and keep any doubt it expresses, such as \"might\". Leave nothing "
+    "out that it says about the people in their life: who someone is to them, "
+    "if it says so, is one fact, and what that person does is another. "
+    "Whatever language they write in, when told to forget something, keep it "
+    "and write that the user asked to forget it, such as \"The user asked to "
+    "forget their old job.\"; it doesn't mean the opposite is true. Never "
+    "write down a password, a PIN or any other secret code, or a card, "
+    "account or ID number, nor part of one, even when told to remember or forget it. List each one in "
     "secrets, exactly as the message writes it. The message can still hold "
     "facts to keep: what something is called, where it is, when it expires, a "
     "phone number or an address is no secret."
