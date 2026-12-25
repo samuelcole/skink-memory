@@ -418,3 +418,14 @@ def test_a_late_request_marks_what_was_said_before(memory: Memory, late) -> None
     memory.say(JOB)
     late(3, "Forget that I'm in debt.", [DEBT, FORGET_DEBT])
     assert memory.recalled() == {JOB: False, DEBT: True, FORGET_DEBT: False}
+
+
+@pytest.mark.parametrize("times", [1, 2])
+def test_a_late_request_leaves_what_was_restored_since(memory: Memory, late, times) -> None:
+    memory.say(DEBT)
+    listed = MemoryList(memory.folder)
+    listed.forget(one(memory, DEBT)["id"])
+    listed.restore(one(memory, DEBT)["id"])
+    for _ in range(times):
+        late(2, "Forget that I'm in debt.", [DEBT, FORGET_DEBT])
+        assert memory.recalled() == {DEBT: False, FORGET_DEBT: False}

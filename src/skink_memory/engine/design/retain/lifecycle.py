@@ -338,7 +338,7 @@ def _mark_repeated(
 ) -> bool:
     """Marks what a message asks to forget and states in the same breath, just
     now or in the same words before. A late one leaves what the user said again
-    since. Returns whether there was any."""
+    or restored since. Returns whether there was any."""
     typed = said_at(metadata)
     repeats = [fact for fact in memories if any(repeats_request(fact, m) for m in memories)]
     return bool(
@@ -348,11 +348,7 @@ def _mark_repeated(
                 record.id
                 for record in canonical_store.records
                 if any(runtime._is_duplicate(fact, [record]) for fact in repeats)
-                and (
-                    not LATE.get()
-                    or _said_in(record.metadata, metadata)
-                    or forgotten.stands_since(record) <= typed
-                )
+                and (not LATE.get() or forgotten.stands_since(record) <= typed)
             },
             at=typed,
         )
