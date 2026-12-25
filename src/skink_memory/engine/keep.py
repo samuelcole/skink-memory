@@ -141,7 +141,8 @@ def judge_keep(content: str, config: KeepJudgeConfig) -> KeepVerdict:
     # the message's own have a gap where a secret was.
     if len(theirs) > len(requests) or (theirs and verdict.secrets):
         requests = theirs
-    requests = [_uncut(request, theirs) for request in requests]
+    else:
+        requests = [whole for request in requests for whole in _uncut(request, theirs)]
     facts = [fact for fact in verdict.facts if fact not in theirs]
     # Without facts the message itself is the memory, so what else it says stays.
     if verdict.keep and not verdict.facts and not nothing_else:
@@ -149,11 +150,17 @@ def judge_keep(content: str, config: KeepJudgeConfig) -> KeepVerdict:
     return verdict.model_copy(update={"keep": True, "facts": _distinct([*facts, *requests])})
 
 
-def _uncut(request: str, theirs: list[str]) -> str:
-    """The model's own request where ours stops in the middle of it: "forget Mr."
-    for "forget Mr. Pike." would be about everyone called Mr."""
-    end = request.split()[-1]
-    return next((their for their in theirs if f" {end} " in their), request)
+def _uncut(request: str, theirs: list[str]) -> list[str]:
+    """Our own request, with the rest of it if we stopped in the middle, as the
+    model's go on: "forget Mr." for "forget Mr. Pike." would be about everyone
+    called Mr. One for each of theirs: "Forget Mr. Pike. Forget Mr. Lee."
+    Not if one of theirs stops there too, as in "forget Karl."."""
+    start, _, end = request.rpartition(" ")
+    if any(their.endswith(f" {end}") for their in theirs):
+        return [request]
+    more = [their.split(f" {end} ", 1)[1] for their in theirs if f" {end} " in their]
+    # Two sentences in one string are not a longer request.
+    return [f"{start} {end} {rest}" for rest in more if "The user" not in rest] or [request]
 
 
 # Words that don't count when a fact is compared with a request: "The user is in
