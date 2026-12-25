@@ -1,6 +1,86 @@
 # Skink Memory
 
-Skink Memory stores personal facts and learned site maps in a local directory. It serves a trusted client over MCP on standard input and output. The engine derives from MilaMem. See the [contract](CONTRACT.md) for provenance, recall, deletion and Open Memory Protocol exchange.
+Skink Memory gives an AI agent a memory of the person it works for. It runs on your computer as an [MCP](https://modelcontextprotocol.io) server and keeps everything in a folder you choose. Your program passes on what the person says. Later it asks a question, and gets back the memories closest in meaning, each with a record of where it came from.
+
+## Try it
+
+You need [git](https://git-scm.com) and [uv](https://docs.astral.sh/uv/), about 1.5 GB of disk and a network connection for the first run. There's no account, API key or GPU, and nothing to pay for.
+
+```sh
+git clone https://github.com/samuelcole/skink-memory
+cd skink-memory
+uv sync --frozen --python 3.12 --no-dev
+uv run --no-sync python examples/memory/memory.py
+```
+
+```
+> remember I prefer taking the train.
+Remembered.
+> remember I live in Lisbon.
+Remembered.
+> recall Where do I live?
+I live in Lisbon.
+> list
+1. I live in Lisbon.
+2. I prefer taking the train.
+> forget 2
+Marked as forgotten.
+```
+
+Quit, start it again, and the memories are still there. The client is [about 125 lines of Python](examples/memory/memory.py). [Its guide](examples/memory/README.md) covers every command, moving memories to another folder, and what to do when something fails.
+
+## How it works
+
+```
+ the person
+     |
+ your program  -- MCP over stdio -->  skink-memory  -->  a folder on your disk
+     |                                     |
+ your AI model  <--- optional: "is this worth remembering?"
+```
+
+- **Your program starts the server and is the only one that talks to it.** Don't hand all the tools to a model: some of them rewrite and forget memories. To let a model look things up, offer it `recall` alone.
+- **Finding.** `recall` compares meanings, using a small embedding model that runs on your CPU. "Where do I live?" finds "I live in Lisbon."
+- **Where it came from.** Each saved memory carries its provenance: whether the person typed it, or it was observed, inferred or overheard, and when. Your program supplies this, never the model, and `recall` returns it.
+- **Correcting.** An edit replaces the old words with new ones. With a model attached, a new statement can also replace an older one that it contradicts. Recall stops returning the replaced words, but they stay on disk.
+- **Forgetting** marks a memory. It doesn't erase it, and `recall` still returns it, marked, so your program has to leave it out. [What forgetting means](docs/forgetting.md) is worth reading before you promise anyone anything.
+- **Judging.** With `--llm client`, the server asks your program's own model, through MCP sampling, what's worth keeping, what repeats or contradicts what, and whether a message holds a password. With `--llm none` there's no model: simple English rules decide, contradictions aren't noticed, and **nothing looks for passwords**.
+- **Moving.** A store exports to and imports from the [Open Memory Protocol](https://github.com/The-AI-Disclosures-Project/Open-Memory-Protocol), an open format.
+
+## Put it in your own agent
+
+Any MCP client that can start a program and send `_meta` with a tool call will do. In Python, with the `mcp` package:
+
+```python
+server = StdioServerParameters(
+    command="/path/to/skink-memory/.venv/bin/skink-memory",
+    args=["--storage", "/path/to/a/private/folder", "--llm", "none"],
+)
+```
+
+Before each reply, call `recall` with what the person just said, and give your model the results that aren't marked `forgotten`. After it, call `retain` with the person's own words and their provenance. [`memory.py`](examples/memory/memory.py) shows both calls, though it makes them when you type a command. Many ready-made chat apps can't send provenance, and `retain` refuses to save without it.
+
+[CONTRACT.md](CONTRACT.md) is the full reference: every tool, limit and rule. If your model runs online, read what it says about `checked_only` first.
+
+## What could you build?
+
+- **A terminal notebook that answers questions about you.** This is the example above.
+- **A chat assistant that knows you between conversations.** [Skink Gecko](https://github.com/samuelcole/skink-gecko), a browser, does this.
+- **A small app to read, correct and forget what an assistant knows.** Only an idea, but the example already uses the four tools it needs.
+- **A way to carry memories between assistants.** Only an idea. The export and import commands are here; the other assistant has to understand the same format.
+
+## Skink Memory, skink-agent and Skink Gecko
+
+They're separate projects. Skink Memory works with any program that follows its contract. [skink-agent](https://github.com/samuelcole/skink-agent) is an agent runtime that can use it, and doesn't have to. Skink Gecko is a browser that uses both. You don't need either of them here.
+
+## More
+
+- [What forgetting means](docs/forgetting.md)
+- [How well it works](docs/benchmarks.md): scores beside stock MilaMem, including where it does worse
+- [CONTRACT.md](CONTRACT.md), the technical reference
+- [Contributing](CONTRIBUTING.md)
+
+The engine comes from MilaMem, by Mila - Quebec AI Institute. MilaMem is part of [HEAMS](https://github.com/milatechtransfer/heams), their project for evaluating agent memory. [What we copied and changed](src/skink_memory/engine/ORIGIN.md) is listed in full.
 
 ## Run locally
 
