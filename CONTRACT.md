@@ -174,7 +174,7 @@ These are commands, never MCP tools, so neither the agent nor a page can reach t
 
 ## The Open Memory Protocol runtime
 
-`skink-memory --surface omp` serves the [runtime calls](https://github.com/The-AI-Disclosures-Project/Open-Memory-Protocol/blob/main/RUNTIME.md) of RUNTIME.md v0.1 over the same store, instead of the four HEAMS tools. It's for harnesses and other OMP clients; Skink's app keeps the HEAMS surface, and Goose’s separate endpoint still offers `recall` alone. `skink-memory info` prints its capability declaration, which is also the server's instructions. It takes `--llm none` only: `--llm client` asks the model over the HEAMS surface's MCP session.
+`skink-memory --surface omp` serves the [runtime calls](https://github.com/The-AI-Disclosures-Project/Open-Memory-Protocol/blob/main/core-protocol/RUNTIME.md) of RUNTIME.md v0.1 over the same store, instead of the four HEAMS tools. It's for harnesses and other OMP clients; Skink's app keeps the HEAMS surface, and Goose’s separate endpoint still offers `recall` alone. `skink-memory info` prints its capability declaration, which is also the server's instructions. It takes `--llm none` only: `--llm client` asks the model over the HEAMS surface's MCP session.
 
 | Call | What Skink does |
 | --- | --- |

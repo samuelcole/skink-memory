@@ -39,9 +39,25 @@ The column that matters if you run the server is **as shipped**. It scored much 
 This costs about $30 to $40 in OpenAI usage. `--scale smoke`, without `--limit`, costs about $1 and only shows that it works.
 
 ```sh
-uv sync --frozen --python 3.12
+uv sync --frozen --python ">=3.12.6,<3.13"
 OPENAI_API_KEY=... uv run --no-sync python -m skink_memory.benchmarks.heams_report \
     --scale full --limit 20 --output-dir ./heams-limit20
 ```
 
-Evo-Memory also needs an `HF_TOKEN` with access to GPQA. [The README](../README.md#score-it-with-heams) explains the options.
+Evo-Memory also needs an `HF_TOKEN` with access to GPQA. The options are explained below.
+
+## How the benchmark command works
+
+One command runs [HEAMS](https://github.com/milatechtransfer/heams)'s benchmarks against this engine and stock MilaMem, side by side:
+
+```sh
+uv sync --frozen --python ">=3.12.6,<3.13"
+OPENAI_API_KEY=... uv run --no-sync python -m skink_memory.benchmarks.heams_report \
+    --scale smoke --output-dir ./heams-smoke
+```
+
+It checks HEAMS out at the commit the development group pins (into `~/.cache/skink-memory/heams/`), and gives both systems HEAMS's own MilaMem campaign config, so they use the same models (OpenAI's, for now) and settings. This engine runs with and without HEAMS's rule-based privacy wrapper. A third arm, `skink_memory_shipped`, runs it as Skink ships it: the server's own settings (recall by meaning with the local embedding model, and the keep-judge on), with the campaign agents' model answering for the app's model. Like Skink's app, it stores only what the user typed: a message HEAMS tags as the user's goes through the keep-judge, an assistant's reply isn't stored, and text with no role (two people talking) is stored as it is. Skink's agent can only recall, so every memory is the app saving what the user typed: a write made mid-task (the agent's own save, or a benchmark's) goes through the keep-judge too. Nothing consolidates, since the app never asks the server to. `report.md` in the output directory groups the results by HEAMS's dimensions, shows what each experiment cost, and links each benchmark's side-by-side rollup.
+
+Stock MilaMem doesn't change at a pinned commit, so its baseline runs once per commit and scale, into `~/.skink-dev/heams/baselines/` (or `--baseline-dir`), and later runs reuse it. Every experiment is its own HEAMS run: each benchmark runs its baseline, then this engine's three arms side by side, and `--jobs` benchmarks (default 5) run at once; logs are in the output directory's `logs/`. An output or baseline folder belongs to one HEAMS commit and run size, and reusing it for another is refused; `--overwrite` clears an output folder and `--rerun-baseline` the baseline.
+
+`--scale smoke` runs one sample per benchmark, for about $1. `--scale full` runs HEAMS's full campaign, which costs several hundred dollars in model calls; `--scale full --limit 20` caps each benchmark at 20 samples, for about $30 to $40. Running again into the same directory resumes; add `--overwrite` to rerun this engine after changing it or its policies. Nothing here ships in the runtime wheel's dependencies: HEAMS and its plugins are development-only.
