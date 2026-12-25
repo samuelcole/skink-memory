@@ -3,7 +3,6 @@ with the person's words or the sites they use, and an export of them."""
 
 from __future__ import annotations
 
-import json
 import os
 import stat
 import subprocess
@@ -17,7 +16,8 @@ from conftest import SERVER_COMMAND
 from skink_memory.agent_maps import AgentMapStore, SiteToolStore
 from skink_memory.backends import build_memory_system
 from skink_memory.importer import import_to_goose
-from skink_memory.omp_exchange import export_bundle, write_bundle_dir
+from skink_memory.cli import run_export
+from skink_memory.omp_exchange import export_bundle
 from skink_memory.omp_runtime import OmpRuntime
 
 EMBEDDING = "st:all-MiniLM-L6-v2"
@@ -78,7 +78,7 @@ def test_no_file_is_ever_open_to_others_even_for_a_moment(tmp_path):
     def watch(event, args):
         if threading.current_thread() is not threading.main_thread() or not watching:
             return
-        if event == "open" and isinstance(args[0], str) and args[0].startswith(str(storage)):
+        if event == "open" and isinstance(args[0], str) and args[0].startswith(str(tmp_path)):
             before.append(args[0])
         if event in ("os.chmod", "shutil.move"):
             seen.append((event, str(args[0])))
@@ -90,6 +90,8 @@ def test_no_file_is_ever_open_to_others_even_for_a_moment(tmp_path):
     sys.addaudithook(watch)
     try:
         _fill(storage)
+        run_export(["--storage", str(storage), "--out", str(tmp_path / "export.json")])
+        run_export(["--storage", str(storage), "--bundle", str(tmp_path / "bundle")])
     finally:
         watching = False
     assert before and seen == []
@@ -99,13 +101,14 @@ def test_an_older_store_is_tightened_when_it_opens(tmp_path):
     storage = tmp_path / "store"
     _fill(storage)
     (storage / "notes.txt").write_text("not one of ours")
+    (storage / "agent-maps" / "notes.tmp").write_text("nor this")
     kept = {p: p.read_bytes() for p in storage.rglob("*.json")}
     for path in [storage, *storage.rglob("*")]:
         path.chmod(0o755 if path.is_dir() else 0o644)
     # The export opens it too, here by another name, and changes nothing else.
     (tmp_path / "link").symlink_to(storage)
     subprocess.run([SERVER_COMMAND, "export", "--storage", tmp_path / "link", "--out", tmp_path / "out.json"], check=True)
-    assert _open_to_others(storage) == ["notes.txt 644"]
+    assert sorted(_open_to_others(storage)) == ["agent-maps/notes.tmp 644", "notes.txt 644"]
     assert {p: p.read_bytes() for p in kept} == kept
 
 
@@ -116,8 +119,13 @@ def test_tightening_never_follows_a_link_out_of_the_store(tmp_path):
     elsewhere.chmod(0o644)
     (storage / "raw.json").unlink()
     (storage / "raw.json").symlink_to(elsewhere)
+    maps = tmp_path / "maps"
+    (storage / "agent-maps").rename(maps)
+    (storage / "agent-maps").symlink_to(maps)
+    for path in (maps, *maps.iterdir()):
+        path.chmod(0o755 if path.is_dir() else 0o644)
     build_memory_system("milamem", storage_dir=storage, llm="none", embedding=EMBEDDING)
-    assert _mode(elsewhere) == 0o644
+    assert _mode(elsewhere) == 0o644 and len(_open_to_others(maps)) == 2
 
 
 @pytest.mark.parametrize("already", [False, True])
@@ -130,7 +138,7 @@ def test_an_export_is_its_owners_alone(tmp_path, already):
         for name in ("manifest.json", "memories.jsonl", "tombstones.jsonl"):
             (bundle / name).write_text("")
     subprocess.run([SERVER_COMMAND, "export", "--storage", storage, "--out", out], check=True)
-    write_bundle_dir(json.loads(out.read_text()), bundle)
+    subprocess.run([SERVER_COMMAND, "export", "--storage", storage, "--bundle", bundle], check=True)
     assert FACT in out.read_text() and FACT in (bundle / "memories.jsonl").read_text()
     # A folder that was there is the person's own, so only its files change.
     assert [_mode(p) for p in (out, *bundle.iterdir())] == [0o600] * 4
@@ -146,6 +154,9 @@ def test_an_export_can_still_go_through_a_link_or_to_a_device(tmp_path):
     assert link.is_symlink() and FACT in real.read_text() and _mode(real) == 0o600
     piped = subprocess.run([SERVER_COMMAND, "export", "--storage", storage, "--out", "/dev/stdout"], check=True, capture_output=True, text=True)
     assert FACT in piped.stdout
+    lost = tmp_path / "nowhere" / "export.json"
+    assert subprocess.run([SERVER_COMMAND, "export", "--storage", storage, "--out", lost], capture_output=True).returncode != 0
+    assert not lost.parent.exists()
 
 
 def test_facts_moved_to_goose_are_its_owners_alone(tmp_path):
@@ -155,6 +166,11 @@ def test_facts_moved_to_goose_are_its_owners_alone(tmp_path):
     (folder / "skink-import.txt").chmod(0o644)
     import_to_goose(["My cat is called Mochi."], folder)
     assert _open_to_others(folder) == [] and FACT in (folder / "skink-import.txt").read_text()
+    elsewhere = (folder / "skink-import.txt").rename(tmp_path / "elsewhere.txt")
+    elsewhere.chmod(0o644)
+    (folder / "skink-import.txt").symlink_to(elsewhere)
+    import_to_goose(["My fish is called Bob."], folder)
+    assert _mode(elsewhere) == 0o600 and "Bob" in elsewhere.read_text()
 
 
 def test_a_failed_write_leaves_the_old_file_and_nothing_else(tmp_path, monkeypatch):

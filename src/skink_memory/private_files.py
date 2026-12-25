@@ -13,12 +13,15 @@ An older folder there keeps the access it had.
 from __future__ import annotations
 
 import os
+import re
 import stat
 import sys
 import tempfile
 from pathlib import Path
 
 _FOR_OTHERS = 0o077
+# What agent_maps.py calls its files, and did call its temporary ones.
+_MAP_FILE = re.compile(r"[0-9a-f]{32}\.(json|tmp)")
 
 
 def private_dir(path: Path) -> None:
@@ -42,6 +45,7 @@ def write_private(path: Path, data: str | bytes) -> None:
 
 def append_private(path: Path, text: str) -> None:
     private_dir(path.parent)
+    path = path.resolve()  # through a link, the words end up there
     _tighten(path)
     with open(path, "a", encoding="utf-8", opener=lambda name, flags: os.open(name, flags, 0o600)) as handle:
         handle.write(text)
@@ -57,8 +61,9 @@ def open_storage(storage: Path) -> None:
     ours = [storage]
     for name in ("raw.json", "canonical.json", "canonical.embeddings.json", "skink-origin", "omp-idempotency.json", "writer.lock"):
         ours.append(storage / name)
-    for folder in ("agent-maps", "site-tools"):
-        ours += [storage / folder, *(storage / folder).glob("*.json"), *(storage / folder).glob("*.tmp")]
+    for folder in (storage / "agent-maps", storage / "site-tools"):
+        if folder.is_dir() and not folder.is_symlink():
+            ours += [folder, *(path for path in folder.iterdir() if _MAP_FILE.fullmatch(path.name))]
     for path in ours:
         _tighten(path)
 

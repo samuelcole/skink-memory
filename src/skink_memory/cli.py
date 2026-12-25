@@ -72,11 +72,14 @@ def _export_parser() -> argparse.ArgumentParser:
 
 
 def _write_export(out: Path, text: str) -> None:
-    # Where a link leads, the link stays. A pipe or a terminal has no file to replace.
+    target = out.resolve()  # a link stays a link
+    if not target.parent.is_dir():
+        raise FileNotFoundError(f"there is no folder {target.parent}")
+    # A pipe or a terminal has no file to replace.
     if out.exists() and not out.is_file() or str(out).startswith("/dev/"):
         out.write_text(text, encoding="utf-8")
     else:
-        write_private(out.resolve(), text)
+        write_private(target, text)
 
 
 def run_export(argv: list[str]) -> None:
