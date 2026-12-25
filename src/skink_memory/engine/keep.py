@@ -32,8 +32,9 @@ CHECKED_ONLY: ContextVar[bool] = ContextVar("checked_only", default=False)
 # Only what it asks to forget still counts, and not for anything newer.
 LATE: ContextVar[bool] = ContextVar("late", default=False)
 
-# A small model copies its examples. One that began "My cousin Ottoline" made a
-# cousin of whoever a message named, so none here says who a named person is.
+# A small model copies its examples. One that began "My cousin Ottoline" often
+# made a cousin of someone a message named, so none here says who a named person
+# is to the user.
 KEEP_SYSTEM_PROMPT = (
     "You decide whether a message a person typed to their assistant should be "
     "remembered about them. Keep it when it states something about the "
