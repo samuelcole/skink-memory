@@ -259,6 +259,9 @@ class MilaMemMemorySystem(BaseMemorySystem):
             self._delete_strategy,
             query_planner=self._delete_query_planner,
         )
+        # Refuse a store that can't be read now, not at the first save.
+        self._load_raw_store()
+        self._load_canonical_store()
 
     def prime_memory_entries(self, entries: list[MemoryEntry]) -> None:
         for entry in entries:
@@ -567,6 +570,8 @@ class MilaMemMemorySystem(BaseMemorySystem):
     def _delete_impl(self, query: str) -> MemoryOperationResult:
         stripped_query = query.strip()
         strategy = self.config.delete_strategy.selection_mode.value
+        # Both are read before either is written.
+        canonical_store = self._load_canonical_store()
         raw_store = self._load_raw_store()
         raw_store.records.append(
             RawMemoryRecord(
@@ -601,8 +606,6 @@ class MilaMemMemorySystem(BaseMemorySystem):
                     "verification_status": "not_run",
                 },
             )
-
-        canonical_store = self._load_canonical_store()
 
         def rank_delete_candidates(
             entries: list[MemoryEntry],

@@ -1,62 +1,74 @@
 import json
 import os
 import tempfile
-from typing import Any
+from typing import Any, TypeVar
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from .canonical_projection import CanonicalMemoryRecord
 from .raw_records import RawMemoryRecord
 from .store_state import CanonicalMemoryStoreState, RawMemoryStoreState
 
+Record = TypeVar("Record", bound=BaseModel)
+
+
+class StoreUnreadable(RuntimeError):
+    """A store that's there but can't be read. It must never pass for an empty
+    one: the next save would replace every memory in it."""
+
+    def __init__(self, path: str, reason: object):
+        super().__init__(f"can't read the memories in {path}, so nothing was changed: {reason}")
+
 
 def load_json_object(path: str) -> Any | None:
-    if not os.path.exists(path):
-        return None
-
+    """What the file holds, or None if there's no file."""
     try:
         with open(path, "r", encoding="utf-8") as handle:
-            raw = json.load(handle)
-    except (json.JSONDecodeError, OSError):
+            return json.load(handle)
+    except FileNotFoundError as error:
+        # A link to nowhere may lead to a disk that isn't connected.
+        if os.path.islink(path):
+            raise StoreUnreadable(path, error) from error
         return None
+    # A ValueError is text that isn't UTF-8 or JSON.
+    except (OSError, ValueError) as error:
+        raise StoreUnreadable(path, error) from error
 
-    return raw
+
+def _read_records(path: str, items: Any, model: type[Record]) -> list[Record]:
+    if not isinstance(items, list):
+        raise StoreUnreadable(path, "it has no list of records")
+    records = []
+    for number, item in enumerate(items, start=1):
+        try:
+            records.append(model.model_validate(item))
+        except ValidationError as error:
+            # Pydantic's own message quotes the memory, and this one is printed.
+            fields = sorted({".".join(map(str, e["loc"])) or "record" for e in error.errors()})
+            raise StoreUnreadable(path, f"record {number} has an unknown form ({', '.join(fields)})") from None
+    return records
+
+
+def _read_schema_version(path: str, raw: Any, supported: int) -> int:
+    if not isinstance(raw, dict):
+        raise StoreUnreadable(path, "it isn't a memory store")
+    version = raw.get("schema_version", supported)
+    if not isinstance(version, int):
+        raise StoreUnreadable(path, "its version isn't a number")
+    if version > supported:
+        raise StoreUnreadable(path, "a later version of skink-memory wrote it")
+    return version
 
 
 def load_raw_store(path: str, *, schema_version: int) -> RawMemoryStoreState:
     raw = load_json_object(path)
     if raw is None:
         return RawMemoryStoreState(schema_version=schema_version)
-
     if isinstance(raw, list):
-        records: list[RawMemoryRecord] = []
-        for item in raw:
-            try:
-                records.append(RawMemoryRecord.model_validate(item))
-            except ValidationError:
-                continue
-        return RawMemoryStoreState(
-            schema_version=schema_version,
-            records=records,
-        )
-
-    if not isinstance(raw, dict):
-        return RawMemoryStoreState(schema_version=schema_version)
-
-    records: list[RawMemoryRecord] = []
-    for item in raw.get("records", []):
-        try:
-            records.append(RawMemoryRecord.model_validate(item))
-        except ValidationError:
-            continue
-
-    parsed_schema_version = raw.get("schema_version", schema_version)
-    if not isinstance(parsed_schema_version, int):
-        parsed_schema_version = schema_version
-
+        raw = {"records": raw}
     return RawMemoryStoreState(
-        schema_version=parsed_schema_version,
-        records=records,
+        schema_version=_read_schema_version(path, raw, schema_version),
+        records=_read_records(path, raw.get("records"), RawMemoryRecord),
     )
 
 
@@ -68,28 +80,14 @@ def load_canonical_store(
     raw = load_json_object(path)
     if raw is None:
         return CanonicalMemoryStoreState(schema_version=schema_version)
-
-    if not isinstance(raw, dict):
-        return CanonicalMemoryStoreState(schema_version=schema_version)
-
-    records: list[CanonicalMemoryRecord] = []
-    for item in raw.get("records", []):
-        try:
-            records.append(CanonicalMemoryRecord.model_validate(item))
-        except ValidationError:
-            continue
-
-    parsed_schema_version = raw.get("schema_version", schema_version)
-    if not isinstance(parsed_schema_version, int):
-        parsed_schema_version = schema_version
-
+    version = _read_schema_version(path, raw, schema_version)
     pending_consolidation_ids = raw.get("pending_consolidation_ids", [])
     if not isinstance(pending_consolidation_ids, list):
+        # Only which memories to compare next, so nothing is lost without it.
         pending_consolidation_ids = []
-
     return CanonicalMemoryStoreState(
-        schema_version=parsed_schema_version,
-        records=records,
+        schema_version=version,
+        records=_read_records(path, raw.get("records"), CanonicalMemoryRecord),
         pending_consolidation_ids=pending_consolidation_ids,
     )
 

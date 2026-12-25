@@ -10,6 +10,7 @@ from pathlib import Path
 
 from skink_memory.agent_maps import AgentMapStore
 from skink_memory.backends import BACKENDS, DEFAULT_EMBEDDING, build_memory_system, load_model
+from skink_memory.engine.design.storage_type.repository import StoreUnreadable
 from skink_memory.importer import import_to_goose, import_to_milamem, read_facts
 from skink_memory.milamem_config import LLM_CHOICES, NONE_LLM
 from skink_memory.omp_exchange import BundleError, check_bundle, export_bundle, import_bundle, read_bundle, write_bundle_dir
@@ -119,7 +120,7 @@ def main(argv: list[str] | None = None) -> None:
     argv = sys.argv[1:] if argv is None else argv
     try:
         _run(argv)
-    except StorageInUse as error:
+    except (StorageInUse, StoreUnreadable) as error:
         sys.exit(f"skink-memory: {error}")
 
 
