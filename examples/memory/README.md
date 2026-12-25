@@ -30,13 +30,13 @@ I live in Porto.
 (Left out, marked as forgotten: 1)
 ```
 
-- `list` shows the newest first. `edit` and `forget` use the numbers from the last `list`.
+- `list` shows the newest 100, newest first. `edit` and `forget` use the numbers from the last `list`.
 - `recall` prints the closest memory, even if it isn't an answer, as at the end here. The server returns a list, with a score for each. Your program decides how close is close enough.
 - The server returned the train memory too, marked `forgotten`. This client leaves it out. Yours has to do the same.
 - `restore` takes back the last `forget`.
 - `quit`, start again, and `list`: it's all still there, in `examples/memory/memory-store/`. Use `--storage <folder>` for another place.
 
-You can also ask in words. `remember Forget what I said about Biscuit.` marks the memories that name Biscuit, and saves the request itself, as "The user asked to forget Biscuit." `recall` can return that sentence. [What forgetting means](../../docs/forgetting.md) explains the difference.
+You can also ask in words. `remember Forget what I said about Biscuit.` marks the memories that name Biscuit, and saves the request itself, as "The user asked to forget Biscuit." `recall` can return that sentence, name included, and this client prints it. [What forgetting means](../../docs/forgetting.md) explains the difference.
 
 ## Without a model, and with one
 

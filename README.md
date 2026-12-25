@@ -58,7 +58,7 @@ server = StdioServerParameters(
 )
 ```
 
-Before each reply, call `recall` with what the person just said, and give your model the results that aren't marked `forgotten`. After it, call `retain` with the person's own words and their provenance. [`memory.py`](examples/memory/memory.py) does both calls. Many ready-made chat apps can't send provenance, and `retain` refuses to save without it.
+Before each reply, call `recall` with what the person just said, and give your model the results that aren't marked `forgotten`. After it, call `retain` with the person's own words and their provenance. [`memory.py`](examples/memory/memory.py) shows both calls, though it makes them when you type a command. Many ready-made chat apps can't send provenance, and `retain` refuses to save without it.
 
 [CONTRACT.md](CONTRACT.md) is the full reference: every tool, limit and rule. If your model runs online, read what it says about `checked_only` first.
 
