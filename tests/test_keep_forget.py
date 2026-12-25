@@ -128,11 +128,28 @@ def test_a_request_only_the_model_saw_stays(model) -> None:
         ("Forget my old address, I moved to Leith.", "The user moved to Leith.", "their old address"),
         ("Forget the lists; I prefer tables.", "The user prefers tables.", "the lists"),
         ("Forget my wood preference, and I prefer cedar.", "The user prefers cedar.", "their wood preference"),
+        # What stands behind a comma may be news.
+        ("Forget Karl, Ruth is my dentist now.", "The user's dentist is Ruth.", "Karl, Ruth is their dentist now"),
     ],
 )
 def test_a_fact_the_model_wrote_is_never_lost(model, message, fact, what) -> None:
     verdict = judge_keep(message, model({"keep": True, "facts": [fact]}))
     assert verdict.facts == [fact, f"The user asked to forget {what}."]
+
+
+@pytest.mark.parametrize(
+    ("message", "fact", "what"),
+    [
+        ("Forget that I'm in debt.", "The user is in debt.", "that they're in debt"),
+        ("Can you forget that I live in Harrow?", "The user lives in Harrow.", "that they live in Harrow"),
+        ("Thanks. Please forget my job at Acme!", "The user has a job at Acme.", "their job at Acme"),
+    ],
+)
+def test_what_is_to_be_forgotten_is_not_saved_again(model, message, fact, what) -> None:
+    """The model often writes it down as a fact of its own. That would be a
+    new memory, with nothing on it that says it's forgotten."""
+    said = {"keep": True, "facts": [fact, f"The user asked to forget {what}."]}
+    assert judge_keep(message, model(said)).facts == [f"The user asked to forget {what}."]
 
 
 @pytest.mark.parametrize(

@@ -142,6 +142,11 @@ def judge_keep(content: str, config: KeepJudgeConfig) -> KeepVerdict:
     if len(theirs) > len(requests) or (theirs and verdict.secrets):
         requests = theirs
     facts = [fact for fact in verdict.facts if fact not in theirs]
+    # A message that only asks to forget something states nothing. The model often
+    # writes down what it names all the same, and that would be a new memory, not a
+    # forgotten one. Behind a comma there may be news: "Forget Karl, Ruth is ...".
+    if nothing_else and not any("," in request for request in requests):
+        facts = []
     # Without facts the message itself is the memory, so what else it says stays.
     if verdict.keep and not verdict.facts and not nothing_else:
         facts = [content]
