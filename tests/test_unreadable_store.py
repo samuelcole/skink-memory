@@ -9,8 +9,9 @@ import os
 import subprocess
 
 import pytest
-from conftest import SERVER_COMMAND
+from conftest import SERVER_COMMAND, mcp_client
 
+from skink_memory import cli
 from skink_memory.engine.design.storage_type import repository
 from skink_memory.engine.design.storage_type.canonical_projection import (
     CanonicalMemoryProvenance,
@@ -72,6 +73,8 @@ DAMAGE = {
     "empty": lambda path: path.write_bytes(b""),
     "not text": lambda path: path.write_bytes(b"\xff\xfe\x00"),
     "not a store": lambda path: path.write_text('"hello"'),
+    "null": lambda path: path.write_text("null"),
+    "records that aren't a list": _changed(lambda store: store.update(records={})),
     "no records": _changed(lambda store: store.pop("records")),
     "a record it can't read": _changed(lambda store: store["records"][0].update(content={"text": "hi"})),
     "written by a later version": _changed(lambda store: store.update(schema_version=2)),
@@ -127,9 +130,41 @@ def test_a_read_that_fails_later_saves_nothing(store, monkeypatch, name, save):
         return open(path, *args, **kwargs)
 
     monkeypatch.setattr(repository, "open", fail, raising=False)
-    said = memory.retain(content="The user has a dog.", metadata={}) if save == "retain" else memory.delete(query="cat")
+    if save == "retain":
+        assert memory.retain(content="The user has a dog.", metadata={}).startswith("Failed to retain memory: ")
+    else:
+        with pytest.raises(repository.StoreUnreadable):
+            memory.delete(query="cat")
     assert _bytes(store) == before
-    assert said.startswith("Failed to "), said
+
+
+@pytest.mark.asyncio
+async def test_a_running_server_never_says_there_are_no_memories(store):
+    async with mcp_client(backend="milamem", storage=store) as session:
+        good = (store / "canonical.json").read_bytes()
+        (store / "canonical.json").write_text("{")
+        before = _bytes(store)
+        for tool, arguments in (
+            ("recall", {"query": "cat"}), ("delete", {"query": "cat"}), ("consolidate", {}), ("memory_list", {}),
+        ):
+            answer = await session.call_tool(tool, arguments)
+            assert answer.isError and "canonical.json" in answer.content[0].text, (tool, answer)
+        provenance = {"source": "agent_saved", "chat_id": "c", "at": "2026-12-25T10:00:00.000Z", "site": None, "fragment": None}
+        kept = await session.call_tool("retain", {"content": "The user has a dog."}, meta={"skink/provenance": provenance})
+        assert kept.structuredContent["stored"] is False, kept
+        assert _bytes(store) == before
+        # Once it can be read again, so can the memories.
+        (store / "canonical.json").write_bytes(good)
+        found = await session.call_tool("recall", {"query": "cat"})
+        assert "The user has a cat." in found.content[0].text, found
+
+
+def test_a_server_refuses_before_it_loads_its_model(store, monkeypatch, capsys):
+    (store / "raw.json").write_text("{")
+    monkeypatch.setattr(cli, "load_model", lambda **_: pytest.fail("it loaded the model first"))
+    with pytest.raises(SystemExit) as refused:
+        cli.main(["--storage", str(store), "--llm", "none"])
+    assert refused.value.code == 3 and "raw.json" in capsys.readouterr().err
 
 
 def test_a_new_folder_is_an_empty_store(tmp_path):
@@ -149,7 +184,7 @@ def test_the_commands_say_so(store, tmp_path):
         ended = subprocess.run(
             [SERVER_COMMAND, *command], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120
         )
-        assert ended.returncode == 1 and not ended.stdout, ended
+        assert ended.returncode == 3 and not ended.stdout, ended
         last = ended.stderr.strip().splitlines()[-1]
         assert last.startswith("skink-memory: ") and "canonical.json" in last, ended.stderr
     assert _bytes(store) == before

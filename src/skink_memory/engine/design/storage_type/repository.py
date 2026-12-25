@@ -5,6 +5,8 @@ from typing import Any, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
+from skink_memory.engine.heams_api.base import StoreUnreadable
+
 from .canonical_projection import CanonicalMemoryRecord
 from .raw_records import RawMemoryRecord
 from .store_state import CanonicalMemoryStoreState, RawMemoryStoreState
@@ -12,19 +14,11 @@ from .store_state import CanonicalMemoryStoreState, RawMemoryStoreState
 Record = TypeVar("Record", bound=BaseModel)
 
 
-class StoreUnreadable(RuntimeError):
-    """A store that's there but can't be read. It must never pass for an empty
-    one: the next save would replace every memory in it."""
-
-    def __init__(self, path: str, reason: object):
-        super().__init__(f"can't read the memories in {path}, so nothing was changed: {reason}")
-
-
 def load_json_object(path: str) -> Any | None:
     """What the file holds, or None if there's no file."""
     try:
         with open(path, "r", encoding="utf-8") as handle:
-            return json.load(handle)
+            raw = json.load(handle)
     except FileNotFoundError as error:
         # A link to nowhere may lead to a disk that isn't connected.
         if os.path.islink(path):
@@ -33,6 +27,9 @@ def load_json_object(path: str) -> Any | None:
     # A ValueError is text that isn't UTF-8 or JSON.
     except (OSError, ValueError) as error:
         raise StoreUnreadable(path, error) from error
+    if raw is None:
+        raise StoreUnreadable(path, "it isn't a memory store")
+    return raw
 
 
 def _read_records(path: str, items: Any, model: type[Record]) -> list[Record]:
