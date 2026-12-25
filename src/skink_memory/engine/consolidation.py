@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 
 from . import model_calls, recall_strategies
 from .design.storage_type import CanonicalMemoryRecord
+from .forgotten import stands_since
 from .recall_strategies import EmbeddingCache
 
 
@@ -162,6 +163,16 @@ class AnchorVerdict(BaseModel):
     verdicts: list[AnchorCandidateVerdict]
 
 
+def _place(record: CanonicalMemoryRecord) -> tuple[float, int]:
+    return stands_since(record), record.sequence
+
+
+def in_order(records: list[CanonicalMemoryRecord]) -> list[CanonicalMemoryRecord]:
+    """Skink: as the person said them. One can arrive late, so its `sequence`
+    alone would make it the newest."""
+    return sorted(records, key=_place)
+
+
 def _record_vectors(
     records: list[CanonicalMemoryRecord],
     *,
@@ -194,7 +205,7 @@ def anchor_candidates(
     top_k: int,
     anchor_roles: list[str] | None,
 ) -> list[tuple[CanonicalMemoryRecord, list[CanonicalMemoryRecord]]]:
-    """Pairs each pending record (in `sequence` order) with its top-k most
+    """Pairs each pending record (in the order they were said) with its top-k most
     similar earlier records of the same metadata role. Anchors with no
     candidate above `similarity_threshold` are left out."""
     if not records:
@@ -211,7 +222,7 @@ def anchor_candidates(
     matrix /= np.clip(np.linalg.norm(matrix, axis=1, keepdims=True), 1e-12, None)
 
     groups = []
-    for i in sorted(range(len(records)), key=lambda index: records[index].sequence):
+    for i in sorted(range(len(records)), key=lambda index: _place(records[index])):
         anchor = records[i]
         role = anchor.metadata.get("role")
         if anchor.id not in pending_ids or (
@@ -222,7 +233,7 @@ def anchor_candidates(
         scored = [
             (similarities[j], record)
             for j, record in enumerate(records)
-            if record.sequence < anchor.sequence
+            if _place(record) < _place(anchor)
             and record.metadata.get("role") == role
             and similarities[j] >= similarity_threshold
         ]
@@ -299,10 +310,10 @@ def chunk_cluster(
     *,
     max_size: int,
 ) -> list[list[CanonicalMemoryRecord]]:
-    """Split an oversized cluster (ordered by `sequence`) into consecutive
+    """Split an oversized cluster (in the order they were said) into consecutive
     chunks of at most `max_size` records, so no single LLM call gets an
     unbounded prompt."""
-    ordered = sorted(cluster, key=lambda record: record.sequence)
+    ordered = in_order(cluster)
     return [ordered[i : i + max_size] for i in range(0, len(ordered), max_size)]
 
 
@@ -313,8 +324,11 @@ def judge_cluster(
     """The isolated LLM call — single mockable seam for tests, mirroring
     `embed_texts`'s isolation rationale (no real API calls in the test
     suite)."""
+    sequence = dict(
+        zip([r.id for r in in_order(records)], sorted(r.sequence for r in records))
+    )
     listing = "\n".join(
-        f"- id={record.id!r} sequence={record.sequence} content={record.content!r}"
+        f"- id={record.id!r} sequence={sequence[record.id]} content={record.content!r}"
         for record in records
     )
     messages = [
