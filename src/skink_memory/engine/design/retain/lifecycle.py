@@ -15,6 +15,7 @@ from ...keep import (
     RulesVerdict,
     judge_keep,
     typed_by_user,
+    repeats_request,
 )
 from ...temporal import resolve_temporal_metadata, said_at
 from ..canonical_helpers import (
@@ -177,6 +178,24 @@ def _mark_forgotten(canonical_store: CanonicalMemoryStoreState, request_id: str)
             for record in canonical_store.records
             if record.id in about and not forgotten.is_request(record)
         },
+    )
+
+
+def _mark_repeated(
+    runtime: RetainRuntime, canonical_store: CanonicalMemoryStoreState, memories: list[str]
+) -> bool:
+    """Marks what a message asks to forget and states in the same breath, just
+    now or in the same words before. Returns whether there was any."""
+    repeats = [fact for fact in memories if any(repeats_request(fact, m) for m in memories)]
+    return bool(
+        forgotten.mark(
+            canonical_store,
+            {
+                record.id
+                for record in canonical_store.records
+                if any(runtime._is_duplicate(fact, [record]) for fact in repeats)
+            },
+        )
     )
 
 
@@ -502,7 +521,7 @@ class RetainLifecycle:
             if not (dedup_enabled and runtime._is_duplicate(memory, known))
         ]
         if not projected:
-            if said_again:
+            if (typed and _mark_repeated(runtime, canonical_store, memories)) or said_again:
                 runtime._save_canonical_store(canonical_store)
             return raw_only(
                 NOT_JUDGED_BUT_FORGOT
@@ -563,11 +582,15 @@ class RetainLifecycle:
                     verdict = None
                     model_answers = False
                 # Skink: a verdict for the older memory would hide what the user
-                # just said, so both stay.
+                # just said, so both stay. What they ask to forget in the same
+                # breath replaces nothing: "Forget that I live in Harrow."
                 if (
                     verdict is not None
                     and verdict.relationship == "conflict"
-                    and verdict.canonical_id != canonical_record.id
+                    and (
+                        verdict.canonical_id != canonical_record.id
+                        or any(repeats_request(memory, m) for m in memories)
+                    )
                     and typed_by_user(canonical_record.metadata)
                 ):
                     verdict = None
@@ -606,6 +629,8 @@ class RetainLifecycle:
                 )
                 superseded_ids.remove(record.id)
 
+        if typed:
+            _mark_repeated(runtime, canonical_store, memories)
         raw_store.records.append(raw_record)
         runtime._save_raw_store(raw_store)
         runtime._save_canonical_store(canonical_store)
