@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from skink_memory.engine.heams_api.api import BaseMemorySystem
+from skink_memory.private_files import open_storage
 
 if TYPE_CHECKING:
     from skink_memory.engine.milamem import MilaMemConfig
@@ -21,7 +22,8 @@ def ensure_local_model_cache_env(storage_dir: Path) -> None:
     """Points sentence-transformers' cache at `storage_dir` unless the caller
     already chose a cache directory (tests share one across runs)."""
     cache_dir = storage_dir / "models"
-    cache_dir.mkdir(parents=True, exist_ok=True)
+    open_storage(storage_dir)
+    cache_dir.mkdir(exist_ok=True)
     os.environ.setdefault("HF_HOME", str(cache_dir))
     os.environ.setdefault("SENTENCE_TRANSFORMERS_HOME", str(cache_dir))
 
@@ -37,7 +39,6 @@ def engine_config(*, llm: str, embedding: str) -> MilaMemConfig:
 
 def load_model(*, storage_dir: Path, llm: str, embedding: str) -> None:
     """The slow part of build_memory_system, which reads nothing from the store."""
-    storage_dir.mkdir(parents=True, exist_ok=True)
     ensure_local_model_cache_env(storage_dir)
     _warm_embedder(engine_config(llm=llm, embedding=embedding).recall_strategy.embed_model)
 

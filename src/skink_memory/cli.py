@@ -15,6 +15,7 @@ from skink_memory.milamem_config import LLM_CHOICES, NONE_LLM
 from skink_memory.omp_exchange import BundleError, check_bundle, export_bundle, import_bundle, read_bundle, write_bundle_dir
 from skink_memory.omp_runtime import CAPABILITIES, OmpRuntime
 from skink_memory.one_writer import StorageInUse, only_writer
+from skink_memory.private_files import write_private
 from skink_memory.server import serve_omp_stdio, serve_stdio
 
 
@@ -70,6 +71,17 @@ def _export_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _write_export(out: Path, text: str) -> None:
+    target = out.resolve()  # a link stays a link
+    if not target.parent.is_dir():
+        raise FileNotFoundError(f"there is no folder {target.parent}")
+    # A pipe or a terminal has no file to replace.
+    if out.exists() and not out.is_file() or str(out).startswith("/dev/"):
+        out.write_text(text, encoding="utf-8")
+    else:
+        write_private(target, text)
+
+
 def run_export(argv: list[str]) -> None:
     parser = _export_parser()
     args = parser.parse_args(argv)
@@ -84,7 +96,7 @@ def run_export(argv: list[str]) -> None:
     if args.out is None:
         sys.stdout.write(text)
     else:
-        args.out.write_text(text, encoding="utf-8")
+        _write_export(args.out, text)
 
 
 def run_import(argv: list[str]) -> None:
