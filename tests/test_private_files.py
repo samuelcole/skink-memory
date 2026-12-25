@@ -102,6 +102,7 @@ def test_an_older_store_is_tightened_when_it_opens(tmp_path):
     _fill(storage)
     (storage / "notes.txt").write_text("not one of ours")
     (storage / "agent-maps" / "notes.tmp").write_text("nor this")
+    (storage / "agent-maps" / f"{'a' * 32}.tmp").write_text("left by an earlier version")
     kept = {p: p.read_bytes() for p in storage.rglob("*.json")}
     for path in [storage, *storage.rglob("*")]:
         path.chmod(0o755 if path.is_dir() else 0o644)
@@ -110,6 +111,19 @@ def test_an_older_store_is_tightened_when_it_opens(tmp_path):
     subprocess.run([SERVER_COMMAND, "export", "--storage", tmp_path / "link", "--out", tmp_path / "out.json"], check=True)
     assert sorted(_open_to_others(storage)) == ["agent-maps/notes.tmp 644", "notes.txt 644"]
     assert {p: p.read_bytes() for p in kept} == kept
+
+
+def test_a_folder_that_cannot_be_read_stops_nothing(tmp_path, capsys):
+    from skink_memory.private_files import open_storage
+
+    storage = tmp_path / "store"
+    (storage / "agent-maps").mkdir(parents=True)
+    (storage / "agent-maps").chmod(0)
+    try:
+        open_storage(storage)
+    finally:
+        (storage / "agent-maps").chmod(0o700)
+    assert _mode(storage) == 0o700 and "agent-maps" in capsys.readouterr().err
 
 
 def test_tightening_never_follows_a_link_out_of_the_store(tmp_path):
@@ -155,7 +169,8 @@ def test_an_export_can_still_go_through_a_link_or_to_a_device(tmp_path):
     piped = subprocess.run([SERVER_COMMAND, "export", "--storage", storage, "--out", "/dev/stdout"], check=True, capture_output=True, text=True)
     assert FACT in piped.stdout
     lost = tmp_path / "nowhere" / "export.json"
-    assert subprocess.run([SERVER_COMMAND, "export", "--storage", storage, "--out", lost], capture_output=True).returncode != 0
+    refused = subprocess.run([SERVER_COMMAND, "export", "--storage", storage, "--out", lost], capture_output=True, text=True)
+    assert refused.returncode == 2 and "there is no folder" in refused.stderr and "Traceback" not in refused.stderr
     assert not lost.parent.exists()
 
 

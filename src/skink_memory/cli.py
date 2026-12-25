@@ -73,8 +73,6 @@ def _export_parser() -> argparse.ArgumentParser:
 
 def _write_export(out: Path, text: str) -> None:
     target = out.resolve()  # a link stays a link
-    if not target.parent.is_dir():
-        raise FileNotFoundError(f"there is no folder {target.parent}")
     # A pipe or a terminal has no file to replace.
     if out.exists() and not out.is_file() or str(out).startswith("/dev/"):
         out.write_text(text, encoding="utf-8")
@@ -87,6 +85,8 @@ def run_export(argv: list[str]) -> None:
     args = parser.parse_args(argv)
     if not args.storage.is_dir():
         parser.error(f"there is no memory storage at {args.storage}")
+    if args.out and not args.out.resolve().parent.is_dir():
+        parser.error(f"there is no folder {args.out.resolve().parent}")
     with only_writer(args.storage):
         export = export_bundle(args.storage)
     if args.bundle is not None:

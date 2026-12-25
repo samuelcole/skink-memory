@@ -62,8 +62,11 @@ def open_storage(storage: Path) -> None:
     for name in ("raw.json", "canonical.json", "canonical.embeddings.json", "skink-origin", "omp-idempotency.json", "writer.lock"):
         ours.append(storage / name)
     for folder in (storage / "agent-maps", storage / "site-tools"):
-        if folder.is_dir() and not folder.is_symlink():
-            ours += [folder, *(path for path in folder.iterdir() if _MAP_FILE.fullmatch(path.name))]
+        try:
+            if folder.is_dir() and not folder.is_symlink():
+                ours += [folder, *(path for path in folder.iterdir() if _MAP_FILE.fullmatch(path.name))]
+        except OSError as error:
+            _refused(folder, error)
     for path in ours:
         _tighten(path)
 
@@ -77,6 +80,10 @@ def _tighten(path: Path) -> None:
     except FileNotFoundError:
         pass  # not written yet
     except OSError as error:
-        # Another account's folder, or a disk without permissions. Memory still
-        # works there, as it did.
-        print(f"skink-memory: other accounts may be able to read {path}: {error}", file=sys.stderr)
+        _refused(path, error)
+
+
+def _refused(path: Path, error: OSError) -> None:
+    # Another account's folder, or a disk without permissions. Memory still works
+    # there, as it did.
+    print(f"skink-memory: other accounts may be able to read {path}: {error}", file=sys.stderr)
