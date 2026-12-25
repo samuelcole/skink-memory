@@ -156,6 +156,44 @@ def _uncut(request: str, theirs: list[str]) -> str:
     return next((their for their in theirs if f" {end} " in their), request)
 
 
+# Words that don't count when a fact is compared with a request: "The user is in
+# debt." and "The user asked to forget that they're in debt."
+_SMALL_WORDS = frozenset(
+    "the user s be is are was were has have had a an named who might "
+    "that they re ve ll d them their theirs themselves".split()
+)
+# With one of these, or a comma, a request can hold the opposite, or news.
+_TURNS = re.compile(r",|n't\b|\b(?:not|no|never|but|except)\b", re.IGNORECASE)
+_ENDING = re.compile(r"(?<=[a-z][a-z])(?:ing|ed|es|e|s)$")
+
+
+def repeats_request(fact: str, request: str) -> bool:
+    """Whether a fact says what a request from the same message asks to forget,
+    no more and no less. The model often writes one for "Forget that I'm in
+    debt." These are sentences we save, so English, not what the user typed."""
+    if fact.startswith(ASKED_TO_FORGET) or not request.startswith(ASKED_TO_FORGET):
+        return False
+    what = request.removeprefix(ASKED_TO_FORGET).replace("’", "'")
+    said, asked = (
+        [word for word in re.findall(r"\w+", text) if word.lower() not in _SMALL_WORDS]
+        for text in (fact, what)
+    )
+    return (
+        bool(said)
+        and len(said) == len(asked)
+        and all(map(_same_word, said, asked))
+        and not _TURNS.search(what)
+    )
+
+
+def _same_word(one: str, other: str) -> bool:
+    """The same word, or with another ending: "lives" and "live". Not a name:
+    "Ann" isn't "Anne"."""
+    return one == other or (
+        one.islower() and other.islower() and _ENDING.sub("", one) == _ENDING.sub("", other)
+    )
+
+
 def tells_no_secret(content: str, config: KeepJudgeConfig) -> bool:
     """Whether a model looked, and listed none. False when none answered."""
     verdict = _verdict(content, config)
