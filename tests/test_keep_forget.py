@@ -107,6 +107,33 @@ def test_the_request_is_written_once_and_names_what_to_forget(model) -> None:
     assert verdict.facts == ["The user asked to forget Karl."]
 
 
+@pytest.mark.parametrize(
+    ("message", "what"),
+    [
+        ("Forget Mr. Pike.", "Mr. Pike"),
+        ("Please forget Mrs. Lund. Thanks.", "Mrs. Lund"),
+        ("Forget Prof. Hall.", "Prof. Hall"),
+        ("Forget that Dr. Aalto is my therapist.", "their therapist is Dr. Aalto"),
+    ],
+)
+def test_a_name_is_not_cut_at_its_full_stop(model, message, what) -> None:
+    """Our rule takes it for the end of the sentence. The model doesn't."""
+    asked = f"The user asked to forget {what}."
+    assert judge_keep(message, model({"keep": True, "facts": [asked]})).facts == [asked]
+
+
+@pytest.mark.parametrize(
+    ("message", "facts"),
+    [
+        ("Forget Ann. My dentist is Ruth.", ["The user's dentist is Ruth.", "The user asked to forget Ann."]),
+        ("Ok. Forget Karl.", ["The user asked to forget Karl."]),
+        ("Forget it. I'm vegetarian.", ["The user is vegetarian."]),
+    ],
+)
+def test_a_sentence_still_ends_at_its_full_stop(model, message, facts) -> None:
+    assert judge_keep(message, model({"keep": True, "facts": facts})).facts == facts
+
+
 def test_each_of_several_requests_is_kept(model) -> None:
     said = ["The user asked to forget Karl."]
     verdict = judge_keep("Forget Karl. Forget Ann.", model({"keep": True, "facts": said}))

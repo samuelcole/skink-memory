@@ -141,11 +141,19 @@ def judge_keep(content: str, config: KeepJudgeConfig) -> KeepVerdict:
     # the message's own have a gap where a secret was.
     if len(theirs) > len(requests) or (theirs and verdict.secrets):
         requests = theirs
+    requests = [_uncut(request, theirs) for request in requests]
     facts = [fact for fact in verdict.facts if fact not in theirs]
     # Without facts the message itself is the memory, so what else it says stays.
     if verdict.keep and not verdict.facts and not nothing_else:
         facts = [content]
     return verdict.model_copy(update={"keep": True, "facts": _distinct([*facts, *requests])})
+
+
+def _uncut(request: str, theirs: list[str]) -> str:
+    """The model's own request where ours stops in the middle of it: "forget Mr."
+    for "forget Mr. Pike." would be about everyone called Mr."""
+    end = request.split()[-1]
+    return next((their for their in theirs if f" {end} " in their), request)
 
 
 def tells_no_secret(content: str, config: KeepJudgeConfig) -> bool:
