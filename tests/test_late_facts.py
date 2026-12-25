@@ -11,6 +11,8 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
+import anyio
+import mcp.types as types
 import pytest
 
 from skink_memory.engine import consolidation, forgotten, same_thing
@@ -20,6 +22,7 @@ from skink_memory.engine.keep import CHECKED_META_KEY, CHECKED_ONLY, KeepJudgeCo
 from skink_memory.engine.same_thing import NEWS_ABOUT_META_KEY
 from skink_memory.memory_list import MemoryList
 
+from conftest import mcp_client
 from test_forget_on_request import (  # noqa: F401
     BANK, FORGET_JOB, FORGET_JULIE, JOB, PARTY, SISTER, Memory, late, memory,
 )
@@ -335,3 +338,54 @@ def test_a_page_read_since_does_not_stand_in_the_way(memory: Memory, late) -> No
     memory.say(MARIA, source="observed")
     late(1, "my sister is Julie", [JULIE])
     assert set(memory.recalled()) == {MARIA, JULIE}
+
+
+def test_a_request_counts_though_it_was_deleted_itself(memory: Memory, late) -> None:
+    memory.day = 4
+    memory.say(FORGET_JULIE)
+    store = memory.engine._load_canonical_store()
+    store.records[0] = store.records[0].model_copy(update={"status": "deleted", "deleted_at": 1.0})
+    memory.engine._save_canonical_store(store)
+    late(3, PARTY, [PARTY])
+    assert memory.recalled() == {PARTY: True}
+
+
+async def test_overtaken_while_waiting(tmp_path) -> None:
+    """From two tasks at the same moment: the client couldn't know which would
+    be handled first, so neither is flagged. A page read meanwhile isn't lost."""
+    def said(content: str, at: str, source: str = "user_turn"):
+        provenance = {"source": source, "chat_id": at, "at": f"2026-12-01T10:{at}.000Z", "site": None, "fragment": None}
+        if source != "user_turn":
+            provenance["site"] = "https://example.org"
+        return session.call_tool("retain", {"content": content}, meta={"skink/provenance": provenance})
+
+    asking = anyio.Event()
+
+    async def answer(context, params):
+        text = params.messages[0].content.text
+        if "Message:" in text:
+            if "Hold on" in text:
+                asking.set()
+                await anyio.sleep(1)
+            keep = "Hold on" not in text
+            fact = {"Karl": "The user asked to forget Karl." if "Forget" in text else "Karl is a baker." if "again" in text else "Karl is a vet."}
+            reply = {"keep": keep, "facts": [fact["Karl"]] if keep else [], "secrets": []}
+        else:
+            reply = {"relationship": "related", "new_is_about": "", "something_else": [], "still_true": [], "changed": []}
+        return types.CreateMessageResult(
+            role="assistant", content=types.TextContent(type="text", text=json.dumps(reply)), model="test"
+        )
+
+    async with mcp_client(backend="milamem", storage=tmp_path, llm="client", sampling_callback=answer) as session:
+        async with anyio.create_task_group() as tasks:
+            tasks.start_soon(said, "Hold on", "00:00")
+            await asking.wait()
+            tasks.start_soon(said, "Forget Karl", "03:00")
+            await anyio.sleep(0.2)
+            tasks.start_soon(said, "Karl is a vet", "02:00")
+            tasks.start_soon(said, "The museum opens at nine.", "01:00", "observed")
+        # Also when the newer one was done before this one was sent.
+        await said("Karl is a vet, again", "02:30")
+        records = json.loads((tmp_path / "canonical.json").read_text())["records"]
+    marked = {r["content"]: forgotten.FORGOTTEN_META_KEY in r["metadata"] for r in records}
+    assert marked == {"The user asked to forget Karl.": False, "Karl is a vet.": True, "Karl is a baker.": True, "The museum opens at nine.": False}

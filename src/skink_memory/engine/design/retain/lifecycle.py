@@ -236,7 +236,15 @@ def _meet_what_came_since(
         return CHECKED_ONLY.get() and CHECKED_META_KEY not in record.metadata
 
     forgot: list[float] = []
-    for request in filter(forgotten.is_request, newer):
+    # Also a request that has itself been deleted: that took nothing back.
+    requests = [
+        record
+        for record in canonical_store.records
+        if forgotten.is_request(record)
+        and said_at(record.metadata) >= typed
+        and not _same_message(record, late)
+    ]
+    for request in requests:
         about = bool(same_thing.names_who_is_forgotten(request.content, fact))
         if not about:
             try:
