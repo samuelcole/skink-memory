@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import re
 import threading
 from abc import ABC, abstractmethod
 from enum import Enum
@@ -330,6 +331,32 @@ def cosine_similarity(a: np.ndarray, b: np.ndarray) -> float:
     return float(np.dot(a, b) / denom)
 
 
+_VERBS = {"is": "am", "isn't": "am not", "has": "have", "hasn't": "haven't", "does": "do", "doesn't": "don't", "was": "was", "wasn't": "wasn't"}
+
+
+def as_they_would_say_it(fact: str) -> str:
+    """"The user is a pescatarian." as "I am a pescatarian.", the way a question
+    about it is asked: "What's my diet?" The embedder finds it far more often so.
+    The AI that saves facts writes them in English, whatever was typed. Only the
+    search sees this, so a wrong ending ("I alway") does no harm."""
+    if fact.startswith("The user's "):
+        said = "My " + fact.removeprefix("The user's ")
+    elif fact.startswith("The user "):
+        verb, _, rest = fact.removeprefix("The user ").partition(" ")
+        if verb in _VERBS:
+            verb = _VERBS[verb]
+        elif verb.endswith("ies"):
+            verb = verb[:-3] + "y"
+        elif re.search(r"(ss|sh|ch|x|zz|o)es$", verb):
+            verb = verb[:-2]
+        elif verb.endswith("s") and not verb.endswith("ss"):
+            verb = verb[:-1]
+        said = f"I {verb} {rest}"
+    else:
+        return fact
+    return re.sub(r"\btheir\b", "my", said)
+
+
 class SemanticRecallStrategy(BaseRecallStrategy):
     """Ranks entries by cosine similarity between query and content embeddings.
 
@@ -354,6 +381,8 @@ class SemanticRecallStrategy(BaseRecallStrategy):
     def _resolve_entry_vectors(self, entries: list[MemoryEntry]) -> list[np.ndarray]:
         missing_keys: list[str] = []
         missing_texts: list[str] = []
+        # The key holds the words embedded, so what dedup embeds as saved stays apart.
+        entries = [entry.model_copy(update={"content": as_they_would_say_it(entry.content)}) for entry in entries]
         keys = [self._entry_key_fn(entry) for entry in entries]
 
         for key, entry in zip(keys, entries):
