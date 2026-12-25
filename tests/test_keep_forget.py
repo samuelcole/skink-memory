@@ -144,6 +144,7 @@ def test_a_fact_the_model_wrote_is_never_lost(model, message, fact, what) -> Non
         ("Can you forget that I live in Harrow?", "The user lives in Harrow.", "that they live in Harrow"),
         ("Forget that my brother is in prison.", "The user has a brother.", "that their brother is in prison"),
         ("Forget that I'm in debt. Reply only OK.", "The user is in debt.", "that they're in debt"),
+        ("Forget that I'm moving to Cork in May.", "The user might move to Cork in May.", "that they're moving to Cork in May"),
         # No rule of ours reads these: the request is the model's too.
         ("Vergiss, dass ich Schulden habe.", "The user is in debt.", "that they are in debt"),
         ("借金のことは忘れて。", "The user has debt.", "their debt"),
@@ -163,6 +164,7 @@ def test_what_is_to_be_forgotten_is_not_saved_again(model, message, fact, what) 
         ("Forget that I'm in debt, I'm not in debt any more.", "The user is not in debt.", "that they're in debt"),
         ("Forget my old job. My new job is at Acme.", "The user's new job is at Acme.", "their old job"),
         ("Forget that I live in Harrow. I live in Leith.", "The user lives in Leith.", "that they live in Harrow"),
+        ("Forget that I live in Leigh. I live in Leith.", "The user lives in Leith.", "that they live in Leigh"),
         ("Vergiss Karl. Mein neuer Zahnarzt ist Ruth.", "The user's new dentist is Ruth.", "Karl"),
     ],
 )

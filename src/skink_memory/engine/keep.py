@@ -158,7 +158,8 @@ def judge_keep(content: str, config: KeepJudgeConfig) -> KeepVerdict:
 
 # What a fact can have beside the words of a request without saying more than it:
 # "The user is in debt." and "... to forget that they're in debt."
-_SAYS_NO_MORE = frozenset("the user s is are was were has have had a an named might".split())
+_SAYS_NO_MORE = frozenset("the user s be is are was were has have had a an named might".split())
+_ENDING = re.compile(r"(?<=\w\w)(?:ing|ed|es|e|s)$")
 
 
 def _only_repeats(fact: str, requests: list[str]) -> bool:
@@ -179,9 +180,8 @@ def _only_repeats(fact: str, requests: list[str]) -> bool:
 
 
 def _same_word(one: str, other: str) -> bool:
-    """The same word, or with another ending: "lives" and "live"."""
-    short, long = sorted((one, other), key=len)
-    return one == other or (len(short) >= 3 and len(long) - len(short) <= 2 and long.startswith(short))
+    """The same word, or with another ending: "lives", "live" and "living"."""
+    return one == other or _ENDING.sub("", one) == _ENDING.sub("", other)
 
 
 def tells_no_secret(content: str, config: KeepJudgeConfig) -> bool:
