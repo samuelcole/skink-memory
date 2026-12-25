@@ -570,19 +570,21 @@ class MilaMemMemorySystem(BaseMemorySystem):
     def _delete_impl(self, query: str) -> MemoryOperationResult:
         stripped_query = query.strip()
         strategy = self.config.delete_strategy.selection_mode.value
-        # Both are read before either is written.
-        canonical_store = self._load_canonical_store()
-        raw_store = self._load_raw_store()
-        raw_store.records.append(
-            RawMemoryRecord(
-                id=uuid.uuid4().hex,
-                content=query,
-                metadata={"record_type": "delete_request"},
-                sequence=_next_sequence(raw_store.records),
+
+        def record_delete_request() -> None:
+            raw_store = self._load_raw_store()
+            raw_store.records.append(
+                RawMemoryRecord(
+                    id=uuid.uuid4().hex,
+                    content=query,
+                    metadata={"record_type": "delete_request"},
+                    sequence=_next_sequence(raw_store.records),
+                )
             )
-        )
-        self._save_raw_store(raw_store)
+            self._save_raw_store(raw_store)
+
         if not stripped_query:
+            record_delete_request()
             message = "Delete request requires a non-empty query."
             return MemoryOperationResult(
                 value=message,
@@ -606,6 +608,11 @@ class MilaMemMemorySystem(BaseMemorySystem):
                     "verification_status": "not_run",
                 },
             )
+
+        # Read before the request is recorded, so a store that can't be read
+        # leaves nothing changed.
+        canonical_store = self._load_canonical_store()
+        record_delete_request()
 
         def rank_delete_candidates(
             entries: list[MemoryEntry],
