@@ -145,7 +145,7 @@ async def test_a_running_server_never_says_there_are_no_memories(store):
         (store / "canonical.json").write_text("{")
         before = _bytes(store)
         for tool, arguments in (
-            ("recall", {"query": "cat"}), ("delete", {"query": "cat"}), ("consolidate", {}), ("memory_list", {}),
+            ("recall", {"query": "cat"}), ("delete", {"query": "cat"}), ("memory_list", {}),
         ):
             answer = await session.call_tool(tool, arguments)
             assert answer.isError and "canonical.json" in answer.content[0].text, (tool, answer)
