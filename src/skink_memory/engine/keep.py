@@ -141,11 +141,64 @@ def judge_keep(content: str, config: KeepJudgeConfig) -> KeepVerdict:
     # the message's own have a gap where a secret was.
     if len(theirs) > len(requests) or (theirs and verdict.secrets):
         requests = theirs
+    else:
+        requests = [whole for request in requests for whole in _uncut(request, theirs)]
     facts = [fact for fact in verdict.facts if fact not in theirs]
     # Without facts the message itself is the memory, so what else it says stays.
     if verdict.keep and not verdict.facts and not nothing_else:
         facts = [content]
     return verdict.model_copy(update={"keep": True, "facts": _distinct([*facts, *requests])})
+
+
+def _uncut(request: str, theirs: list[str]) -> list[str]:
+    """Our own request, with the rest of it if we stopped in the middle, as the
+    model's go on: "forget Mr." for "forget Mr. Pike." would be about everyone
+    called Mr. One for each of theirs: "Forget Mr. Pike. Forget Mr. Lee."
+    Not if one of theirs stops there too, as in "forget Karl."."""
+    start, _, end = request.rpartition(" ")
+    if any(their.endswith(f" {end}") for their in theirs):
+        return [request]
+    more = [their.split(f" {end} ", 1)[1] for their in theirs if f" {end} " in their]
+    # Two sentences in one string are not a longer request.
+    return [f"{start} {end} {rest}" for rest in more if "The user" not in rest] or [request]
+
+
+# Words that don't count when a fact is compared with a request: "The user is in
+# debt." and "The user asked to forget that they're in debt."
+_SMALL_WORDS = frozenset(
+    "The the user s be is are has have a an named who might "
+    "that they re ve ll d them their theirs themselves".split()
+)
+# With one of these, or a comma, a request can hold the opposite, or news.
+_TURNS = re.compile(r",|n't\b|\b(?:not|no|never|but|except)\b", re.IGNORECASE)
+_ENDING = re.compile(r"(?<=[a-z][a-z])(?:ing|es|e|s)$")
+
+
+def repeats_request(fact: str, request: str) -> bool:
+    """Whether a fact says what a request from the same message asks to forget,
+    no more and no less. The model often writes one for "Forget that I'm in
+    debt." These are sentences we save, so English, not what the user typed."""
+    if fact.startswith(ASKED_TO_FORGET) or not request.startswith(ASKED_TO_FORGET):
+        return False
+    what = request.removeprefix(ASKED_TO_FORGET).replace("’", "'")
+    said, asked = (
+        [word for word in re.findall(r"\w+", text) if word not in _SMALL_WORDS]
+        for text in (fact, what)
+    )
+    return (
+        bool(said)
+        and len(said) == len(asked)
+        and all(map(_same_word, said, asked))
+        and not _TURNS.search(what)
+    )
+
+
+def _same_word(one: str, other: str) -> bool:
+    """The same word, or with another ending: "lives" and "live". Not a past:
+    "moved" isn't "moving". Nor a name: "Ann" isn't "Anne"."""
+    return one == other or (
+        one.islower() and other.islower() and _ENDING.sub("", one) == _ENDING.sub("", other)
+    )
 
 
 def tells_no_secret(content: str, config: KeepJudgeConfig) -> bool:

@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from skink_memory.engine import consolidation, recall_strategies, same_thing
+from skink_memory.engine import consolidation, keep, recall_strategies, same_thing
 from skink_memory.engine.consolidation import ConsolidationVerdict
 from skink_memory.engine.design.retain import lifecycle as retain_lifecycle
 from skink_memory.engine.forgotten import FORGOTTEN_META_KEY
@@ -92,6 +92,100 @@ def test_someone_named_is_marked_without_a_model(
     monkeypatch.setattr(same_thing, "judge_same_thing", no_model)
     memory.say(PARTY, SISTER, FORGET_JULIE)
     assert memory.recalled() == {PARTY: True, SISTER: False, FORGET_JULIE: False}
+
+
+def test_forgetting_one_mr_leaves_the_others(
+    memory: Memory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pike, lee = "Mr. Pike is the user's boss.", "Mr. Lee is the user's dentist."
+    asked = "The user asked to forget Mr. Pike."
+    facts = {"My boss is Mr. Pike.": [pike], "My dentist is Mr. Lee.": [lee], "Forget Mr. Pike.": [asked]}
+    monkeypatch.setattr(
+        keep, "_verdict", lambda content, config: KeepVerdict(keep=True, facts=facts[content])
+    )
+    memory.engine._retain_lifecycle.keep_judge = KeepJudgeConfig(enabled=True)
+    memory.say(*facts)
+    assert memory.recalled() == {pike: True, lee: False, asked: False}
+
+
+DEBT = "The user is in debt."
+FORGET_DEBT = "The user asked to forget that they're in debt."
+
+
+@pytest.fixture
+def written(memory: Memory, monkeypatch: pytest.MonkeyPatch) -> dict[str, list[str]]:
+    """What the model writes down for each message; judge_keep does the rest."""
+    facts: dict[str, list[str]] = {}
+    monkeypatch.setattr(
+        keep, "_verdict", lambda content, config: KeepVerdict(keep=True, facts=facts[content])
+    )
+    memory.engine._retain_lifecycle.keep_judge = KeepJudgeConfig(enabled=True)
+    return facts
+
+
+@pytest.mark.parametrize("before", [[], ["I'm in debt."]])
+def test_what_the_request_itself_states_is_marked(memory: Memory, written, before) -> None:
+    """The model often writes "The user is in debt." for "Forget that I'm in debt.",
+    and no request; ours is added. It was a memory like any other, and took the mark
+    off the same one from before."""
+    written.update({"I'm in debt.": [DEBT], "Forget that I'm in debt.": [DEBT]})
+    memory.say(*before, "Forget that I'm in debt.")
+    assert memory.recalled() == {DEBT: True, FORGET_DEBT: False}
+    memory.say("Forget that I'm in debt.")
+    assert memory.recalled() == {DEBT: True, FORGET_DEBT: False}
+    written["I'm in debt again."] = [DEBT]
+    memory.say("I'm in debt again.")
+    assert memory.recalled() == {DEBT: False, FORGET_DEBT: False}
+
+
+@pytest.mark.parametrize(
+    ("message", "news"),
+    [
+        ("Forget that Omar owes me money, I owe him money.", "The user owes Omar money."),
+        ("Forget that I want to move to Leith. I moved to Leith.", "The user moved to Leith."),
+        ("Forget that I used to live in Leith. I live in Leith.", "The user lives in Leith."),
+        ("Forget that I stopped taking pills. I take pills.", "The user takes pills."),
+        ("Forget that Karl's brother owes me money. Karl owes me money.", "Karl owes the user money."),
+        ("Forget that Karl is Ruth's dentist, he's my dentist.", "The user's dentist is Karl."),
+        ("Forget that I'm not allergic to nuts, I am allergic.", "The user is allergic to nuts."),
+        ("Forget that I don't eat meat. I eat meat now.", "The user eats meat."),
+        ("Forget that I no longer work at Acme. I do work at Acme.", "The user works at Acme."),
+        ("Forget that my name is Ann, it's Anne.", "The user's name is Anne."),
+        ("Forget that my dentist is Jon. My dentist is Jones.", "The user's dentist is Jones."),
+        ("Forget that I live in New York, it's York.", "The user lives in York."),
+        ("Forget Karl and I moved to Leith.", "The user moved to Leith."),
+        ("Forget that I'm moving to Leith, I moved there already.", "The user moved to Leith."),
+        ("Forget that I work at Acme. I worked at Acme.", "The user worked at Acme."),
+        ("Forget that I'm married, I was married.", "The user was married."),
+        ("Forget that I was pregnant. I'm pregnant.", "The user is pregnant."),
+        ("Forget that I have a dog, I had a dog.", "The user had a dog."),
+        ("Forget that I take vitamin D, I take vitamin A.", "The user takes vitamin A."),
+        ("Forget my old job. My new job is at Acme.", "The user's new job is at Acme."),
+    ],
+)
+def test_news_in_the_same_words_is_not_marked(memory: Memory, written, message, news) -> None:
+    written[message] = [news]
+    memory.say(message)
+    assert memory.recalled()[news] is False
+
+
+def test_what_is_to_be_forgotten_replaces_nothing(
+    memory: Memory, written, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The model that compares them says the newer one is right."""
+    leith, harrow = "The user lives in Leith.", "The user lives in Harrow."
+    monkeypatch.setattr(
+        consolidation,
+        "judge_cluster",
+        lambda config, records: ConsolidationVerdict(relationship="conflict", canonical_id=records[0].id),
+    )
+    written.update({"I live in Leith.": [leith], "Forget that I live in Harrow.": [harrow]})
+    memory.say("I live in Leith.", "Forget that I live in Harrow.")
+    assert memory.recalled() == {
+        leith: False,
+        harrow: True,
+        "The user asked to forget that they live in Harrow.": False,
+    }
 
 
 def test_saying_it_again_clears_the_mark(memory: Memory) -> None:
