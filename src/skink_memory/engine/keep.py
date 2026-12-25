@@ -158,7 +158,7 @@ def judge_keep(content: str, config: KeepJudgeConfig) -> KeepVerdict:
 
 # What a fact can have beside the words of a request without saying more than it:
 # "The user is in debt." and "... to forget that they're in debt."
-_SAYS_NO_MORE = frozenset("the user s be is are was were has have had a an named might".split())
+_SAYS_NO_MORE = frozenset("the user s be is are was were has have had a an named who might".split())
 _ENDING = re.compile(r"(?<=\w\w)(?:ing|ed|es|e|s)$")
 
 
