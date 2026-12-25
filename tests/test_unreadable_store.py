@@ -149,9 +149,9 @@ async def test_a_running_server_never_says_there_are_no_memories(store):
         ):
             answer = await session.call_tool(tool, arguments)
             assert answer.isError and "canonical.json" in answer.content[0].text, (tool, answer)
-        provenance = {"source": "agent_saved", "chat_id": "c", "at": "2026-12-25T10:00:00.000Z", "site": None, "fragment": None}
+        provenance = {"source": "user_turn", "chat_id": "c", "at": "2026-12-25T10:00:00.000Z", "site": None, "fragment": None}
         kept = await session.call_tool("retain", {"content": "The user has a dog."}, meta={"skink/provenance": provenance})
-        assert kept.structuredContent["stored"] is False, kept
+        assert kept.structuredContent == {"stored": False, "reason": "The memory couldn't be saved."}, kept
         assert _bytes(store) == before
         # Once it can be read again, so can the memories.
         (store / "canonical.json").write_bytes(good)
