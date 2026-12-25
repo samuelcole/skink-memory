@@ -18,6 +18,8 @@ from skink_memory.engine.heams_api.api import (
 )
 from pydantic import BaseModel, Field, model_validator
 
+from skink_memory.private_files import write_private
+
 from . import model_calls, same_thing
 from .consolidation import ConsolidationConfig
 from .dedup_strategies import (
@@ -392,9 +394,8 @@ class MilaMemMemorySystem(BaseMemorySystem):
             if snapshot is None:
                 return
             vectors, revision = snapshot
-            os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-            with open(path, "w", encoding="utf-8") as handle:
-                json.dump(vectors, handle)
+            # Its keys are the memories' own words.
+            write_private(Path(path), json.dumps(vectors))
             self._embedding_cache.mark_persisted(revision)
 
     @staticmethod

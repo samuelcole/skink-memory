@@ -13,6 +13,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+from skink_memory.private_files import open_storage
+
 if os.name == "nt":
     import msvcrt
 else:
@@ -45,7 +47,7 @@ def _locked(file: int) -> bool:
 def only_writer(storage: Path, wait: float = WAIT_S) -> Iterator[None]:
     """Holds `storage` until the block ends. The system lets go of it when the
     process ends, however it ends, so the file left behind means nothing."""
-    storage.mkdir(parents=True, exist_ok=True)
+    open_storage(storage)
     file = os.open(storage / "writer.lock", os.O_RDWR | os.O_CREAT, 0o600)
     try:
         deadline = time.monotonic() + wait

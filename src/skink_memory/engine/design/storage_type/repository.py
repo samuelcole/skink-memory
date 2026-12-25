@@ -1,9 +1,12 @@
 import json
 import os
 import tempfile
+from pathlib import Path
 from typing import Any
 
 from pydantic import ValidationError
+
+from skink_memory.private_files import private_dir
 
 from .canonical_projection import CanonicalMemoryRecord
 from .raw_records import RawMemoryRecord
@@ -98,7 +101,7 @@ def save_store(
     path: str, state: RawMemoryStoreState | CanonicalMemoryStoreState
 ) -> None:
     directory = os.path.dirname(os.path.abspath(path))
-    os.makedirs(directory, exist_ok=True)
+    private_dir(Path(directory))
     temporary_path: str | None = None
     try:
         with tempfile.NamedTemporaryFile(

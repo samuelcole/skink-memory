@@ -1,0 +1,168 @@
+"""Only the account that owns a memory store can read it: the folder, every file
+with the person's words or the sites they use, and an export of them."""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+import pytest
+
+from conftest import SERVER_COMMAND
+from skink_memory.agent_maps import AgentMapStore, SiteToolStore
+from skink_memory.backends import build_memory_system
+from skink_memory.importer import import_to_goose
+from skink_memory.omp_exchange import export_bundle, write_bundle_dir
+from skink_memory.omp_runtime import OmpRuntime
+
+EMBEDDING = "st:all-MiniLM-L6-v2"
+FACT = "My dog is called Biscuit."
+PROVENANCE = {"source": "agent_saved", "chat_id": "c", "at": "2026-12-25T10:00:00.000Z"}
+
+pytestmark = pytest.mark.skipif(os.name == "nt", reason="Windows has access lists, not these permissions")
+
+
+@pytest.fixture(autouse=True)
+def usual_permissions():
+    """What most systems give a new file: everyone may read it."""
+    before = os.umask(0o022)
+    yield
+    os.umask(before)
+
+
+def _mode(path: Path) -> int:
+    return stat.S_IMODE(path.lstat().st_mode)
+
+
+def _open_to_others(top: Path) -> list[str]:
+    """What another account could get at, if it could reach `top`."""
+    paths = [top, *(p for p in top.rglob("*") if "models" not in p.relative_to(top).parts)]
+    return [f"{p.relative_to(top)} {_mode(p):o}" for p in paths if not p.is_symlink() and _mode(p) & 0o077]
+
+
+def _fill(storage: Path) -> None:
+    """Has the store write every kind of file it keeps."""
+    memory = build_memory_system("milamem", storage_dir=storage, llm="none", embedding=EMBEDDING)
+    memory.retain(content=FACT, metadata={})
+    memory.recall("dog")
+    export_bundle(storage)
+    OmpRuntime(storage, memory).forget({"identifier": "nothing", "reason": "user_request", "idempotency_key": "k"})
+    for store, name in ((AgentMapStore(storage), None), (SiteToolStore(storage), "search")):
+        store._write({"identifier": "i", "origin": "https://shop.example", "revisions": [], **({"name": name} if name else {})})
+
+
+def _files(storage: Path) -> set[str]:
+    return {p.name for p in storage.iterdir()}
+
+
+KEPT = {"raw.json", "canonical.json", "canonical.embeddings.json", "agent-maps", "site-tools"}
+
+
+def test_everything_a_store_writes_is_its_owners_alone(tmp_path):
+    storage = tmp_path / "store"
+    _fill(storage)
+    assert KEPT < _files(storage) and FACT in (storage / "canonical.embeddings.json").read_text()
+    assert _open_to_others(storage) == []
+
+
+def test_no_file_is_ever_open_to_others_even_for_a_moment(tmp_path):
+    """Every file and folder is private from the call that makes it, before a
+    word is in it: what's created is looked at right then, not at the end."""
+    storage, seen = tmp_path / "store", []
+
+    def watch(event, args):
+        if threading.current_thread() is not threading.main_thread() or not watching:
+            return
+        if event == "open" and isinstance(args[0], str) and args[0].startswith(str(storage)):
+            before.append(args[0])
+        if event in ("os.chmod", "shutil.move"):
+            seen.append((event, str(args[0])))
+        for path in before:
+            if os.path.lexists(path) and "/models" not in path and _mode(Path(path)) & 0o077:
+                seen.append(("readable", path))
+
+    before, watching = [], True
+    sys.addaudithook(watch)
+    try:
+        _fill(storage)
+    finally:
+        watching = False
+    assert before and seen == []
+
+
+def test_an_older_store_is_tightened_when_it_opens(tmp_path):
+    storage = tmp_path / "store"
+    _fill(storage)
+    (storage / "notes.txt").write_text("not one of ours")
+    kept = {p: p.read_bytes() for p in storage.rglob("*.json")}
+    for path in [storage, *storage.rglob("*")]:
+        path.chmod(0o755 if path.is_dir() else 0o644)
+    # The export opens it too, here by another name, and changes nothing else.
+    (tmp_path / "link").symlink_to(storage)
+    subprocess.run([SERVER_COMMAND, "export", "--storage", tmp_path / "link", "--out", tmp_path / "out.json"], check=True)
+    assert _open_to_others(storage) == ["notes.txt 644"]
+    assert {p: p.read_bytes() for p in kept} == kept
+
+
+def test_tightening_never_follows_a_link_out_of_the_store(tmp_path):
+    storage, elsewhere = tmp_path / "store", tmp_path / "elsewhere.json"
+    _fill(storage)
+    elsewhere.write_bytes((storage / "raw.json").read_bytes())
+    elsewhere.chmod(0o644)
+    (storage / "raw.json").unlink()
+    (storage / "raw.json").symlink_to(elsewhere)
+    build_memory_system("milamem", storage_dir=storage, llm="none", embedding=EMBEDDING)
+    assert _mode(elsewhere) == 0o644
+
+
+@pytest.mark.parametrize("already", [False, True])
+def test_an_export_is_its_owners_alone(tmp_path, already):
+    storage, out, bundle = tmp_path / "store", tmp_path / "export.json", tmp_path / "bundle"
+    _fill(storage)
+    if already:  # an export from before, that everyone can read
+        out.write_text("{}")
+        bundle.mkdir()
+        for name in ("manifest.json", "memories.jsonl", "tombstones.jsonl"):
+            (bundle / name).write_text("")
+    subprocess.run([SERVER_COMMAND, "export", "--storage", storage, "--out", out], check=True)
+    write_bundle_dir(json.loads(out.read_text()), bundle)
+    assert FACT in out.read_text() and FACT in (bundle / "memories.jsonl").read_text()
+    # A folder that was there is the person's own, so only its files change.
+    assert [_mode(p) for p in (out, *bundle.iterdir())] == [0o600] * 4
+    assert _mode(bundle) == (0o755 if already else 0o700)
+
+
+def test_an_export_can_still_go_through_a_link_or_to_a_device(tmp_path):
+    storage, real, link = tmp_path / "store", tmp_path / "real.json", tmp_path / "link.json"
+    _fill(storage)
+    real.write_text("{}")
+    link.symlink_to(real)
+    subprocess.run([SERVER_COMMAND, "export", "--storage", storage, "--out", link], check=True)
+    assert link.is_symlink() and FACT in real.read_text() and _mode(real) == 0o600
+    piped = subprocess.run([SERVER_COMMAND, "export", "--storage", storage, "--out", "/dev/stdout"], check=True, capture_output=True, text=True)
+    assert FACT in piped.stdout
+
+
+def test_facts_moved_to_goose_are_its_owners_alone(tmp_path):
+    folder = tmp_path / "goose"
+    import_to_goose([FACT], folder)
+    assert _open_to_others(folder) == []
+    (folder / "skink-import.txt").chmod(0o644)
+    import_to_goose(["My cat is called Mochi."], folder)
+    assert _open_to_others(folder) == [] and FACT in (folder / "skink-import.txt").read_text()
+
+
+def test_a_failed_write_leaves_the_old_file_and_nothing_else(tmp_path, monkeypatch):
+    from skink_memory.private_files import write_private
+
+    path = tmp_path / "a.json"
+    write_private(path, "old")
+    monkeypatch.setattr(os, "replace", lambda *_: (_ for _ in ()).throw(OSError("full")))
+    with pytest.raises(OSError):
+        write_private(path, "new")
+    assert path.read_text() == "old" and _files(tmp_path) == {"a.json"}
