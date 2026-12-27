@@ -11,7 +11,7 @@ import subprocess
 import pytest
 from conftest import SERVER_COMMAND, mcp_client
 
-from skink_memory import cli
+from skink_memory import cli, importer
 from skink_memory.engine.design.storage_type import repository
 from skink_memory.engine.design.storage_type.canonical_projection import (
     CanonicalMemoryProvenance,
@@ -52,7 +52,9 @@ def store(tmp_path):
 
 
 def _open(folder):
-    return MilaMemMemorySystem(MilaMemConfig(), storage_dir=folder)
+    config = MilaMemConfig()
+    config.dedup_strategy.enabled = False  # No embedding lookup before the raw read.
+    return MilaMemMemorySystem(config, storage_dir=folder)
 
 
 def _bytes(folder):
@@ -77,6 +79,10 @@ DAMAGE = {
     "records that aren't a list": _changed(lambda store: store.update(records={})),
     "no records": _changed(lambda store: store.pop("records")),
     "a record it can't read": _changed(lambda store: store["records"][0].update(content={"text": "hi"})),
+    "duplicate records": lambda path: path.write_bytes(path.read_bytes().rstrip()[:-1] + b',"records":[]}'),
+    "duplicate version": lambda path: path.write_bytes(b'{"schema_version":2,' + path.read_bytes().lstrip()[1:]),
+    "too deeply nested": lambda path: path.write_bytes(b'[' * 50000 + b']' * 50000),
+    "boolean version": _changed(lambda store: store.update(schema_version=True)),
     "written by a later version": _changed(lambda store: store.update(schema_version=2)),
 }
 
@@ -130,11 +136,48 @@ def test_a_read_that_fails_later_saves_nothing(store, monkeypatch, name, save):
         return open(path, *args, **kwargs)
 
     monkeypatch.setattr(repository, "open", fail, raising=False)
-    if save == "retain":
-        assert memory.retain(content="The user has a dog.", metadata={}).startswith("Failed to retain memory: ")
-    else:
-        with pytest.raises(repository.StoreUnreadable):
+    with pytest.raises(repository.StoreUnreadable, match=name):
+        if save == "retain":
+            memory.retain(content="The user has a dog.", metadata={})
+        else:
             memory.delete(query="cat")
+    assert _bytes(store) == before
+
+
+def test_pending_ids_must_be_text(store):
+    _changed(lambda data: data.update(pending_consolidation_ids=[None]))(store / "canonical.json")
+    before = _bytes(store)
+    with pytest.raises(repository.StoreUnreadable, match="canonical.json"):
+        _open(store)
+    assert _bytes(store) == before
+
+
+def test_blank_delete_leaves_both_files_alone(store):
+    memory = _open(store)
+    (store / "canonical.json").write_text("{")
+    before = _bytes(store)
+    memory.delete(query=" ")
+    assert _bytes(store) == before
+
+
+def test_consolidation_checks_the_raw_log(store):
+    memory = _open(store)
+    memory.config.consolidation.enabled = True
+    _changed(lambda data: data.update(pending_consolidation_ids=["c"]))(store / "canonical.json")
+    (store / "raw.json").write_text("{")
+    before = _bytes(store)
+    with pytest.raises(repository.StoreUnreadable, match="raw.json"):
+        memory.consolidate()
+    assert _bytes(store) == before
+
+
+def test_facts_import_stops_on_a_late_read_failure(store, monkeypatch):
+    memory = _open(store)
+    monkeypatch.setattr(importer, "build_memory_system", lambda *a, **kw: memory)
+    (store / "canonical.json").write_text("{")
+    before = _bytes(store)
+    with pytest.raises(repository.StoreUnreadable, match="canonical.json"):
+        importer.import_to_milamem(["The user has a dog."], store, llm="none", embedding="none")
     assert _bytes(store) == before
 
 
@@ -149,9 +192,11 @@ async def test_a_running_server_never_says_there_are_no_memories(store):
         ):
             answer = await session.call_tool(tool, arguments)
             assert answer.isError and "canonical.json" in answer.content[0].text, (tool, answer)
+            assert answer.structuredContent == {"reason": "unreadable"}
         provenance = {"source": "user_turn", "chat_id": "c", "at": "2026-12-25T10:00:00.000Z", "site": None, "fragment": None}
         kept = await session.call_tool("retain", {"content": "The user has a dog."}, meta={"skink/provenance": provenance})
-        assert kept.structuredContent == {"stored": False, "reason": "The memory couldn't be saved."}, kept
+        assert kept.isError and kept.structuredContent == {"reason": "unreadable"}, kept
+        assert "canonical.json" in kept.content[0].text
         assert _bytes(store) == before
         # Once it can be read again, so can the memories.
         (store / "canonical.json").write_bytes(good)
@@ -169,6 +214,22 @@ def test_a_server_refuses_before_it_loads_its_model(store, monkeypatch, capsys):
 
 def test_a_new_folder_is_an_empty_store(tmp_path):
     assert _open(tmp_path)._load_canonical_store().records == []
+
+
+@pytest.mark.skipif(os.name == "nt" or getattr(os, "geteuid", lambda: 1)() == 0, reason="needs permissions that bind")
+@pytest.mark.parametrize("command", ["export", "import"])
+def test_commands_check_before_locking(store, tmp_path, command, capsys):
+    facts = tmp_path / "facts.md"
+    facts.write_text("The user has a dog.")
+    args = ["export"] if command == "export" else ["import", str(facts), "--to", "milamem"]
+    mode = store.stat().st_mode
+    store.chmod(0)
+    try:
+        with pytest.raises(SystemExit) as refused:
+            cli.main([*args, "--storage", str(store)])
+    finally:
+        store.chmod(mode)
+    assert refused.value.code == 3 and "raw.json" in capsys.readouterr().err
 
 
 def test_the_commands_say_so(store, tmp_path):

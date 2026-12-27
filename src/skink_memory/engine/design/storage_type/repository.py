@@ -14,18 +14,26 @@ from .store_state import CanonicalMemoryStoreState, RawMemoryStoreState
 Record = TypeVar("Record", bound=BaseModel)
 
 
+def _unique_keys(pairs):
+    # With two records lists the JSON decoder would silently discard the first.
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate JSON key")
+    return result
+
+
 def load_json_object(path: str) -> Any | None:
     """What the file holds, or None if there's no file."""
     try:
         with open(path, "r", encoding="utf-8") as handle:
-            raw = json.load(handle)
+            raw = json.load(handle, object_pairs_hook=_unique_keys)
     except FileNotFoundError as error:
         # A link to nowhere may lead to a disk that isn't connected.
         if os.path.islink(path):
             raise StoreUnreadable(path, error) from error
         return None
     # A ValueError is text that isn't UTF-8 or JSON.
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, RecursionError) as error:
         raise StoreUnreadable(path, error) from error
     if raw is None:
         raise StoreUnreadable(path, "it isn't a memory store")
@@ -50,7 +58,7 @@ def _read_schema_version(path: str, raw: Any, supported: int) -> int:
     if not isinstance(raw, dict):
         raise StoreUnreadable(path, "it isn't a memory store")
     version = raw.get("schema_version", supported)
-    if not isinstance(version, int):
+    if type(version) is not int:
         raise StoreUnreadable(path, "its version isn't a number")
     if version > supported:
         raise StoreUnreadable(path, "a later version of skink-memory wrote it")
@@ -79,9 +87,8 @@ def load_canonical_store(
         return CanonicalMemoryStoreState(schema_version=schema_version)
     version = _read_schema_version(path, raw, schema_version)
     pending_consolidation_ids = raw.get("pending_consolidation_ids", [])
-    if not isinstance(pending_consolidation_ids, list):
-        # Only which memories to compare next, so nothing is lost without it.
-        pending_consolidation_ids = []
+    if not isinstance(pending_consolidation_ids, list) or not all(isinstance(item, str) for item in pending_consolidation_ids):
+        raise StoreUnreadable(path, "it has an invalid list of pending memories")
     return CanonicalMemoryStoreState(
         schema_version=version,
         records=_read_records(path, raw.get("records"), CanonicalMemoryRecord),

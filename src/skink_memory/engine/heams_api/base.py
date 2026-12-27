@@ -350,9 +350,9 @@ class BaseMemorySystem(ABC):
                 result=operation_result.result,
                 error=operation_result.error or str(exc),
             )
-            # Skink: not "nothing found", nor words that look like a result. A
-            # retain has an answer of its own for a memory that isn't saved.
-            if isinstance(exc, StoreUnreadable) and operation_type != "retain":
+            # Neither an empty result nor a retain failure string: callers
+            # (including the facts importer) must stop on a failed read.
+            if isinstance(exc, StoreUnreadable):
                 raise
             return operation_result.value
 

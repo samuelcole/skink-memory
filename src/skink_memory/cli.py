@@ -78,6 +78,7 @@ def run_export(argv: list[str]) -> None:
     args = parser.parse_args(argv)
     if not args.storage.is_dir():
         parser.error(f"there is no memory storage at {args.storage}")
+    load_stores(args.storage)
     with only_writer(args.storage):
         export = export_bundle(args.storage)
     if args.bundle is not None:
@@ -99,6 +100,7 @@ def run_import(argv: list[str]) -> None:
         try:
             bundle = read_bundle(args.facts_file)
             check_bundle(bundle)  # a refused one leaves no storage behind
+            load_stores(args.storage)
             with only_writer(args.storage):
                 receipt = import_bundle(bundle, args.storage, embedding=args.embedding)
         except BundleError as error:
@@ -114,6 +116,7 @@ def run_import(argv: list[str]) -> None:
     else:
         if args.storage is None:
             parser.error("--to milamem requires --storage")
+        load_stores(args.storage)
         with only_writer(args.storage):
             import_to_milamem(facts, args.storage, llm=args.llm, embedding=args.embedding)
 
