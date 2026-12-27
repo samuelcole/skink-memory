@@ -29,6 +29,7 @@ from typing import Any
 from skink_memory.engine.heams_api.api import BaseMemorySystem
 
 from skink_memory import omp_exchange as exchange
+from skink_memory.private_files import write_private
 from skink_memory.provenance import PROVENANCE_META_KEY
 
 REQUEST_FIELDS = (
@@ -235,8 +236,7 @@ class OmpRuntime:
         now = time.time()
         kept = {k: v for k, v in kept.items() if now - v["at"] < IDEMPOTENCY_SECONDS}
         kept[key] = {"at": now, "response": response}
-        self.storage_dir.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(kept), encoding="utf-8")
+        write_private(path, json.dumps(kept))
         return response
 
 
@@ -315,7 +315,9 @@ class _Store:
         imported = record.metadata.get(exchange.OMP_META_KEY)
         skink_provenance = record.metadata.get(PROVENANCE_META_KEY)
         if imported is not None and exchange.REVISION_META_KEY not in record.metadata:
-            memory = {k: v for k, v in imported["object"].items() if k not in WITHHELD_ON_READ}
+            sealed = exchange.sealed_messages(self.raw, self.canonical, self.origin)
+            held = exchange.without_sealed_message(imported["object"], origin, sealed)
+            memory = {k: v for k, v in held.items() if k not in WITHHELD_ON_READ}
             memory["provenance"] = [*(memory.get("provenance") or []), *_contributors(skink_provenance, self.origin)]
         else:
             fields = record.metadata.get(exchange.FIELDS_META_KEY) or {}

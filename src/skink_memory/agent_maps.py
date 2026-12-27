@@ -16,13 +16,14 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 import re
 from urllib.parse import urlsplit
+
+from skink_memory.private_files import write_private
 
 MAX_REVISIONS = 20
 MAX_BODY_CHARS = 64_000
@@ -72,11 +73,7 @@ class AgentMapStore:
         return json.loads(path.read_text())
 
     def _write(self, record: dict[str, Any]) -> None:
-        self.dir.mkdir(parents=True, exist_ok=True)
-        path = self._path(record["origin"], record.get("name"))
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(record, indent=1))
-        os.replace(tmp, path)
+        write_private(self._path(record["origin"], record.get("name")), json.dumps(record, indent=1))
 
     @staticmethod
     def _current(record: dict[str, Any]) -> dict[str, Any] | None:

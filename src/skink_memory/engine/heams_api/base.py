@@ -93,6 +93,14 @@ MemoryEventTarget = MemoryEventSink | MemoryEventLedger
 FAILED_TO_RETAIN = "Failed to retain memory: "
 
 
+class StoreUnreadable(RuntimeError):
+    """A store that's there but can't be read. It must never pass for an empty
+    one: the next save would replace every memory in it."""
+
+    def __init__(self, path: str, reason: object):
+        super().__init__(f"can't read the memories in {path}, so nothing was changed: {reason}")
+
+
 @dataclass(slots=True)
 class MemoryOperationResult:
     value: Any
@@ -342,6 +350,10 @@ class BaseMemorySystem(ABC):
                 result=operation_result.result,
                 error=operation_result.error or str(exc),
             )
+            # Neither an empty result nor a retain failure string: callers
+            # (including the facts importer) must stop on a failed read.
+            if isinstance(exc, StoreUnreadable):
+                raise
             return operation_result.value
 
         self._emit_memory_operation(

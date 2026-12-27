@@ -6,3 +6,5 @@ __pycache__/
 /example-store/
 /dist/
 /build/
+/examples/memory/memory-store*/
+/export.json

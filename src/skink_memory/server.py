@@ -20,7 +20,7 @@ from skink_memory.engine.design.retain.lifecycle import (
     SAYS_NOTHING,
     TOO_LATE,
 )
-from skink_memory.engine.heams_api.base import FAILED_TO_RETAIN
+from skink_memory.engine.heams_api.base import FAILED_TO_RETAIN, StoreUnreadable
 from skink_memory.engine.keep import (
     CHECKED_META_KEY,
     CHECKED_ONLY,
@@ -42,6 +42,7 @@ from skink_memory.agent_maps import (
 )
 from skink_memory.engine.model_calls import set_client_completer
 from skink_memory.memory_list import LIST_LIMIT_DEFAULT, LIST_LIMIT_MAX, MemoryList
+from skink_memory.omp_exchange import sealed_messages
 from skink_memory.omp_runtime import CAPABILITIES, OmpRuntime
 from skink_memory.provenance import (
     PROVENANCE_META_KEY,
@@ -282,6 +283,14 @@ def build_server(
 
     @server.call_tool()
     async def call_tool(name: str, arguments: dict[str, Any]):
+        try:
+            return await dispatch(name, arguments)
+        except StoreUnreadable as error:
+            result = _error(str(error))
+            result.structuredContent = {"reason": "unreadable"}
+            return result
+
+    async def dispatch(name: str, arguments: dict[str, Any]):
         if client_model is not None:
             client_model.bind(server.request_context.session)
         # Each call runs in a copy of this context, so it's set for this one alone.
@@ -366,13 +375,16 @@ def _handle_recall(memory: MilaMemMemorySystem, arguments: dict[str, Any]):
         if score is not None:
             entry["score"] = float(score)
         memories.append(entry)
-    # One message can hold several memories. Once one is forgotten, nothing would
+    # One message can hold several memories. Once one is forgotten or sealed, nothing would
     # say which of the message's words that is about, so it goes with none of them.
     sourced = [entry for entry in memories if "source" in entry]
     if sourced:
-        forgotten = forgotten_messages(memory._load_canonical_store())
+        store = memory._load_canonical_store()
+        # Whichever store sealed it: leaving a message out is the safe mistake here.
+        sealed = {text for _, text in sealed_messages(memory._load_raw_store(), store, "")}
+        left_out = forgotten_messages(store) | sealed
         for entry in sourced:
-            if entry["source"] in forgotten:
+            if entry["source"] in left_out:
                 del entry["source"]
     return {"memories": memories}
 
