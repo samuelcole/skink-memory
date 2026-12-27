@@ -7,6 +7,8 @@ import errno
 import json
 import os
 import subprocess
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from conftest import SERVER_COMMAND, mcp_client
@@ -203,6 +205,49 @@ async def test_a_running_server_never_says_there_are_no_memories(store):
         (store / "canonical.json").write_bytes(good)
         found = await session.call_tool("recall", {"query": "cat"})
         assert "The user has a cat." in found.content[0].text, found
+
+
+@pytest.mark.asyncio
+async def test_a_lookup_notices_a_log_damaged_while_running(store):
+    """The app answers after this lookup and saves later. An answer given in
+    between would promise to remember what can't be saved."""
+    async with mcp_client(backend="milamem", storage=store) as session:
+        good = (store / "raw.json").read_bytes()
+        (store / "raw.json").write_text("{")
+        before = _bytes(store)
+        answer = await session.call_tool("recall", {"query": "cat"})
+        assert answer.isError and "raw.json" in answer.content[0].text, answer
+        assert answer.structuredContent == {"reason": "unreadable"}
+        assert _bytes(store) == before
+        (store / "raw.json").write_bytes(good)
+        found = await session.call_tool("recall", {"query": "cat"})
+        assert "The user has a cat." in found.content[0].text, found
+        # A missing log is no damage: what canonical.json holds is recalled.
+        (store / "raw.json").unlink()
+        found = await session.call_tool("recall", {"query": "cat"})
+        assert not found.isError and "The user has a cat." in found.content[0].text, found
+        assert not (store / "raw.json").exists()
+
+
+def test_a_lookup_during_saves_finds_no_damage(store):
+    memory = _open(store)
+    raw, canonical = memory._load_raw_store(), memory._load_canonical_store()
+    raw.records += [RawMemoryRecord(id=f"r{n}", content="x" * 200, sequence=n) for n in range(2, 800)]
+    done = threading.Event()
+
+    def save():
+        while not done.is_set():
+            memory._save_raw_store(raw)
+            memory._save_canonical_store(canonical)
+
+    with ThreadPoolExecutor(1) as saver:
+        saving = saver.submit(save)
+        try:
+            for _ in range(200):
+                assert [text for text, _ in memory.recall_scored("cat")]
+        finally:
+            done.set()
+        saving.result()
 
 
 def test_a_server_refuses_before_it_loads_its_model(store, monkeypatch, capsys):

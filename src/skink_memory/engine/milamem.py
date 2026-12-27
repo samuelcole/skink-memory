@@ -529,6 +529,9 @@ class MilaMemMemorySystem(BaseMemorySystem):
     ) -> MemoryOperationResult:
         # Recall reads the canonical (deduplicated) store, not raw; excludes
         # superseded records unless recall_redirect_superseded is set.
+        # Skink: the app answers after this and saves later, which needs the
+        # log. If it can't be read, the answer mustn't promise to remember.
+        self._load_raw_store()
         outcome = self._recall_lifecycle.run(
             self,
             query,
