@@ -371,12 +371,11 @@ class RetainLifecycle:
             ]
             # Left out only if all it says is forgotten since. One that says
             # more is saved, and so is one that can bring any of it back or
-            # that asks to forget something.
+            # that asks to forget something. Capitals count here: they can make
+            # it another address.
+            same_words = {record.content.strip() for record in repeated}
             if (
-                (
-                    runtime._is_duplicate(content, repeated)
-                    or all(runtime._is_duplicate(memory, repeated) for memory in memories)
-                )
+                (content.strip() in same_words or all(memory.strip() in same_words for memory in memories))
                 and not any(memory.startswith(ASKED_TO_FORGET) for memory in memories)
                 and not any(
                     _said_since_forgotten(canonical_store, record, said_at(metadata))

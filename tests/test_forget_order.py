@@ -333,7 +333,7 @@ async def test_a_message_forgotten_whole_can_still_repeat_one_of_its_facts(tmp_p
 
 
 async def test_an_older_message_does_not_rewrite_a_newer_edit(tmp_path):
-    old, new = ("The user's project page is https://example.org/%s." % page for page in ('Docs', 'docs'))
+    old, new = (f"The user's project page is https://example.org/{page}." for page in ('Docs', 'docs'))
     async with mcp_client(backend='milamem', storage=tmp_path) as session:
         await session.call_tool('retain', {'content': old}, meta=_ago(6))
         [row] = (await session.call_tool('memory_list', {})).structuredContent['memories']
@@ -341,3 +341,21 @@ async def test_an_older_message_does_not_rewrite_a_newer_edit(tmp_path):
     async with mcp_client(backend='milamem', storage=tmp_path, llm='client', sampling_callback=_asks({old: [old]}, [])) as session:
         await session.call_tool('retain', {'content': old}, meta=_ago(4))
         assert await _listed(session) == [new]
+
+
+DOCS, LOWER = 'My project page is https://example.org/Docs.', 'My project page is https://example.org/docs.'
+
+
+@pytest.mark.parametrize('model', [True, False])
+async def test_an_older_message_that_differs_in_capitals_is_saved(tmp_path, model):
+    """It can be another address. The forgotten one stays forgotten."""
+    judge = {'llm': 'client', 'sampling_callback': _asks({LOWER: ["The user's project page is https://example.org/docs."]}, [])}
+    async with mcp_client(backend='milamem', storage=tmp_path) as session:
+        await session.call_tool('retain', {'content': 'My project page is new.'}, meta=_ago(6))
+        [row] = (await session.call_tool('memory_list', {})).structuredContent['memories']
+        await session.call_tool('memory_edit', {'id': row['id'], 'content': DOCS}, meta=_ago(5))
+        await _forget(session, DOCS)
+    async with mcp_client(backend='milamem', storage=tmp_path, **(judge if model else {})) as session:
+        await session.call_tool('retain', {'content': LOWER}, meta=_ago(3))
+        listed = await _listed(session)
+        assert listed == ["The user's project page is https://example.org/docs." if model else LOWER]
