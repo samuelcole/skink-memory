@@ -4,12 +4,18 @@ Skink Memory gives an AI agent a memory of the person it works for. It runs on y
 
 ## Try it
 
-You need [git](https://git-scm.com) and [uv](https://docs.astral.sh/uv/), about 1.5 GB of disk and a network connection for the first run. There's no account, API key or GPU, and nothing to pay for.
+You need [git](https://git-scm.com) and [uv](https://docs.astral.sh/uv/getting-started/installation/), a Python installer. If you don't have uv, this installs it on macOS and Linux; open a new terminal afterwards:
+
+```sh
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+Setting it up downloads about 400 MB: the packages, a small embedding model that finds memories by meaning, and Python 3.12 if you don't have a recent one. Together they take about 1.5 GB of disk. We measured this on Linux; other systems differ a little. There's no account, API key or GPU, and nothing to pay for.
 
 ```sh
 git clone https://github.com/samuelcole/skink-memory
 cd skink-memory
-uv sync --frozen --python 3.12 --no-dev
+uv sync --frozen --python ">=3.12.6,<3.13" --no-dev
 uv run --no-sync python examples/memory/memory.py
 ```
 
@@ -27,7 +33,7 @@ I live in Lisbon.
 Marked as forgotten.
 ```
 
-Quit, start it again, and the memories are still there. The client is [about 125 lines of Python](examples/memory/memory.py). [Its guide](examples/memory/README.md) covers every command, moving memories to another folder, and what to do when something fails.
+Type `quit`, start it again, and `list` still shows Lisbon. The client is [about 125 lines of Python](examples/memory/memory.py). [Its guide](examples/memory/README.md) covers every command, moving memories to another folder, and what to do when something fails.
 
 ## How it works
 
@@ -44,23 +50,66 @@ Quit, start it again, and the memories are still there. The client is [about 125
 - **Where it came from.** Each saved memory carries its provenance: whether the person typed it, or it was observed, inferred or overheard, and when. Your program supplies this, never the model, and `recall` returns it.
 - **Correcting.** An edit replaces the old words with new ones. With a model attached, a new statement can also replace an older one that it contradicts. Recall stops returning the replaced words, but they stay on disk.
 - **Forgetting** marks a memory. It doesn't erase it, and `recall` still returns it, marked, so your program has to leave it out. [What forgetting means](docs/forgetting.md) is worth reading before you promise anyone anything.
-- **Judging.** With `--llm client`, the server asks your program's own model, through MCP sampling, what's worth keeping, what repeats or contradicts what, and whether a message holds a password. With `--llm none` there's no model: simple English rules decide, contradictions aren't noticed, and **nothing looks for passwords**.
+- **Judging.** With `--llm client`, the server asks your program's own model, through MCP sampling, what's worth keeping, what repeats or contradicts what, and whether a message holds a password. With `--llm none` there's no model, and simple English rules decide. They turn away most questions and a few stock phrases, and keep the rest as typed. Contradictions aren't noticed, and **nothing looks for passwords**.
 - **Moving.** A store exports to and imports from the [Open Memory Protocol](https://github.com/The-AI-Disclosures-Project/Open-Memory-Protocol), an open format.
 
 ## Put it in your own agent
 
-Any MCP client that can start a program and send `_meta` with a tool call will do. In Python, with the `mcp` package:
+Any MCP client that can start a program and send `_meta` with a tool call will do. This is a whole program in Python, with the `mcp` package. It saves one thing and finds it again. Put your own paths in it, save it as `try.py`, and run it with the Python that `uv sync` set up: `/path/to/skink-memory/.venv/bin/python try.py`.
 
 ```python
+import asyncio
+from datetime import datetime, timezone
+
+from mcp import ClientSession
+from mcp.client.stdio import StdioServerParameters, stdio_client
+
 server = StdioServerParameters(
     command="/path/to/skink-memory/.venv/bin/skink-memory",
     args=["--storage", "/path/to/a/private/folder", "--llm", "none"],
 )
+
+
+async def main():
+    async with stdio_client(server) as streams, ClientSession(*streams) as session:
+        await session.initialize()
+
+        # Provenance: where the words came from. Your program fills this in, never the model.
+        provenance = {
+            "source": "user_turn",  # the person typed it
+            "chat_id": "chat-1",  # your own name for the conversation
+            "at": datetime.now(timezone.utc).isoformat(),
+            "site": None,
+            "fragment": None,
+        }
+        saved = await session.call_tool(
+            "retain", {"content": "I live in Lisbon."}, meta={"skink/provenance": provenance}
+        )
+        if saved.isError:
+            raise RuntimeError(saved.content[0].text)
+
+        found = await session.call_tool("recall", {"query": "Where do I live?"})
+        for memory in found.structuredContent["memories"]:
+            if not memory.get("forgotten") and memory["score"] >= 0.25:
+                print(memory["content"])
+
+
+asyncio.run(main())
 ```
 
-Before each reply, call `recall` with what the person just said, and give your model the results that aren't marked `forgotten`. After it, call `retain` with the person's own words and their provenance. [`memory.py`](examples/memory/memory.py) shows both calls, though it makes them when you type a command. Many ready-made chat apps can't send provenance, and `retain` refuses to save without it.
+In an agent, call `recall` with what the person just said before each reply, and give your model what passes that check. After the reply, call `retain` with the person's own words.
 
-[CONTRACT.md](CONTRACT.md) is the full reference: every tool, limit and rule. If your model runs online, read what it says about `checked_only` first.
+`recall` always returns its closest memories, even when none of them fits, so your program needs a lowest `score`. skink-agent uses 0.25. It's a starting point, not a rule: try it on your own questions.
+
+Three things to know before you build on it:
+
+- **Without a model, repeats pile up.** Run the program twice and it prints Lisbon twice. With `--llm client`, your model notices repeats.
+- **A typed request to forget is saved too,** as "The user asked to forget Biscuit." `recall` can return that sentence, name included. [What forgetting means](docs/forgetting.md) says what to do about it.
+- **Each new folder downloads the embedding model again,** about 90 MB. Set `SENTENCE_TRANSFORMERS_HOME` to one folder, in the `env` you give the server, to share it.
+
+Many ready-made chat apps can't send provenance, and `retain` refuses to save without it.
+
+[CONTRACT.md](CONTRACT.md) is the full reference: every tool, limit and rule. If your model runs online, read what it says about `checked_only` first: it makes `recall` leave out memories that no model has checked for passwords.
 
 ## What could you build?
 
@@ -76,51 +125,35 @@ They're separate projects. Skink Memory works with any program that follows its 
 ## More
 
 - [What forgetting means](docs/forgetting.md)
-- [How well it works](docs/benchmarks.md): scores beside stock MilaMem, including where it does worse
+- [How well it works](docs/benchmarks.md): scores beside stock MilaMem, including where it does worse, and how to run them
 - [CONTRACT.md](CONTRACT.md), the technical reference
 - [Contributing](CONTRIBUTING.md)
 
 The engine comes from MilaMem, by Mila - Quebec AI Institute. MilaMem is part of [HEAMS](https://github.com/milatechtransfer/heams), their project for evaluating agent memory. [What we copied and changed](src/skink_memory/engine/ORIGIN.md) is listed in full.
 
-## Run locally
+## Run the server by itself
 
-Use Python 3.12 and uv. These commands run from the repository root.
+Your program normally starts the server. To start it by hand, or see what it can do, run these from the repository root.
 
 ```sh
-uv sync --frozen --python 3.12 --no-dev
+uv sync --frozen --python ">=3.12.6,<3.13" --no-dev
 uv run --no-sync skink-memory info
 uv run --no-sync skink-memory --storage ./example-store --llm none
 ```
 
-The server waits for MCP messages. Its first start downloads the MiniLM embedding model unless already cached. Use a private directory per Skink. Keep stores, exports and model files out of source control.
+The server waits for MCP messages. Its first start downloads the MiniLM embedding model unless already cached. Use a separate, private folder for each person. Keep stores, exports and model files out of source control.
 
-The default HEAMS interface supports `--llm client` for sampling through the caller. The native Skink agent supplies its local model. For the Open Memory Protocol runtime use `--surface omp --llm none`. The two interfaces use the same store. Close the service before running an export or import.
+By default it offers the tools in [CONTRACT.md](CONTRACT.md). With `--surface omp --llm none` it offers the Open Memory Protocol's own calls instead, over the same store. Close the service before running an export or import.
 
 ## Verify a checkout
 
 ```sh
-uv sync --frozen --python 3.12
+uv sync --frozen --python ">=3.12.6,<3.13"
 uv run --no-sync python -m pytest -q
 uv build --wheel
 ```
 
 The development group includes reference implementations for comparison tests. The runtime wheel includes Skink's own engine. Consumers should pin the full Git revision, use the committed lockfile and verify the offline runtime before updating.
-
-## Score it with HEAMS
-
-One command runs [HEAMS](https://github.com/milatechtransfer/heams)'s benchmarks against this engine and stock MilaMem, side by side:
-
-```sh
-uv sync --frozen --python 3.12
-OPENAI_API_KEY=... uv run --no-sync python -m skink_memory.benchmarks.heams_report \
-    --scale smoke --output-dir ./heams-smoke
-```
-
-It checks HEAMS out at the commit the development group pins (into `~/.cache/skink-memory/heams/`), and gives both systems HEAMS's own MilaMem campaign config, so they use the same models (OpenAI's, for now) and settings. This engine runs with and without HEAMS's rule-based privacy wrapper. A third arm, `skink_memory_shipped`, runs it as Skink ships it: the server's own settings (recall by meaning with the local embedding model, and the keep-judge on), with the campaign agents' model answering for the app's model. Like Skink's app, it stores only what the user typed: a message HEAMS tags as the user's goes through the keep-judge, an assistant's reply isn't stored, and text with no role (two people talking) is stored as it is. Skink's agent can only recall, so every memory is the app saving what the user typed: a write made mid-task (the agent's own save, or a benchmark's) goes through the keep-judge too. Nothing consolidates, since the app never asks the server to. `report.md` in the output directory groups the results by HEAMS's dimensions, shows what each experiment cost, and links each benchmark's side-by-side rollup.
-
-Stock MilaMem doesn't change at a pinned commit, so its baseline runs once per commit and scale, into `~/.skink-dev/heams/baselines/` (or `--baseline-dir`), and later runs reuse it. Every experiment is its own HEAMS run: each benchmark runs its baseline, then this engine's three arms side by side, and `--jobs` benchmarks (default 5) run at once; logs are in the output directory's `logs/`. An output or baseline folder belongs to one HEAMS commit and run size, and reusing it for another is refused; `--overwrite` clears an output folder and `--rerun-baseline` the baseline.
-
-`--scale smoke` runs one sample per benchmark, for about $1. `--scale full` runs HEAMS's full campaign, which costs several hundred dollars in model calls; `--scale full --limit 20` caps each benchmark at 20 samples, for about $30 to $40. Running again into the same directory resumes; add `--overwrite` to rerun this engine after changing it or its policies. Nothing here ships in the runtime wheel's dependencies: HEAMS and its plugins are development-only.
 
 ## Origin and license
 

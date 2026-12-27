@@ -19,7 +19,7 @@ from skink_memory.engine.design.retain.lifecycle import (
     SAYS_NOTHING,
     TOO_LATE,
 )
-from skink_memory.engine.heams_api.base import FAILED_TO_RETAIN
+from skink_memory.engine.heams_api.base import FAILED_TO_RETAIN, StoreUnreadable
 from skink_memory.engine.keep import (
     CHECKED_META_KEY,
     CHECKED_ONLY,
@@ -269,6 +269,14 @@ def build_server(
 
     @server.call_tool()
     async def call_tool(name: str, arguments: dict[str, Any]):
+        try:
+            return await dispatch(name, arguments)
+        except StoreUnreadable as error:
+            result = _error(str(error))
+            result.structuredContent = {"reason": "unreadable"}
+            return result
+
+    async def dispatch(name: str, arguments: dict[str, Any]):
         if client_model is not None:
             client_model.bind(server.request_context.session)
         # Each call runs in a copy of this context, so it's set for this one alone.
