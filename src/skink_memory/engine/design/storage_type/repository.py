@@ -1,6 +1,7 @@
 import json
 import os
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -16,6 +17,10 @@ from .store_state import CanonicalMemoryStoreState, RawMemoryStoreState
 
 Record = TypeVar("Record", bound=BaseModel)
 
+# Windows can't replace a file that's open, and a lookup reads while a save
+# writes. Held only for the read and the replacement, not for the work around them.
+_file_in_use = threading.Lock()
+
 
 def _unique_keys(pairs):
     # With two records lists the JSON decoder would silently discard the first.
@@ -28,8 +33,9 @@ def _unique_keys(pairs):
 def load_json_object(path: str) -> Any | None:
     """What the file holds, or None if there's no file."""
     try:
-        with open(path, "r", encoding="utf-8") as handle:
-            raw = json.load(handle, object_pairs_hook=_unique_keys)
+        with _file_in_use, open(path, "r", encoding="utf-8") as handle:
+            text = handle.read()
+        raw = json.loads(text, object_pairs_hook=_unique_keys)
     except FileNotFoundError as error:
         # A link to nowhere may lead to a disk that isn't connected.
         if os.path.islink(path):
@@ -125,7 +131,8 @@ def save_store(
             json.dump(state.model_dump(), handle, indent=2)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temporary_path, path)
+        with _file_in_use:
+            os.replace(temporary_path, path)
         temporary_path = None
     finally:
         if temporary_path is not None:

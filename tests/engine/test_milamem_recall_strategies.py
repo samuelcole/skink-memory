@@ -185,8 +185,9 @@ def test_recall_reads_canonical_store_not_raw_store(tmp_path: Path) -> None:
     )
     memory.retain("The user lives in Montreal.")
 
-    # Corrupt the raw store on disk; recall must still work off canonical.
-    raw_path.write_text("not valid json", encoding="utf-8")
+    # Other words in the raw log only. A damaged one stops recall: see
+    # test_unreadable_store.py.
+    raw_path.write_text(raw_path.read_text(encoding="utf-8").replace("Montreal", "Lisbon"), encoding="utf-8")
 
     results = memory.recall("Where does the user live?", top_k=1)
     assert results == ["The user lives in Montreal."]
