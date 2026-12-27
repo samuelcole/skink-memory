@@ -538,9 +538,10 @@ class RetainLifecycle:
         if typed_by_user(raw_record.metadata):
             # And no longer forgotten, whoever said it first.
             again = [
-                record.id
+                record
                 for record in canonical_store.records
-                if forgotten.is_marked(record)
+                if record.status == "active"
+                and forgotten.is_marked(record)
                 and (
                     any(runtime._is_duplicate(memory, [record]) for memory in memories)
                     # The same message, which the model may write up differently.
@@ -548,9 +549,14 @@ class RetainLifecycle:
                     and content != CUT
                     and (record.metadata.get(DERIVED_FROM_META_KEY) or {}).get("content") == content
                 )
-                and _said_since_forgotten(canonical_store, record, said_at(raw_record.metadata))
             ]
-            said_again = bool(forgotten.clear(canonical_store, again)) or said_again
+            said_again = bool(again)
+            since = [
+                record.id
+                for record in again
+                if _said_since_forgotten(canonical_store, record, said_at(raw_record.metadata))
+            ]
+            forgotten.clear(canonical_store, since)
             for position, record in enumerate(canonical_store.records):
                 said, before = said_at(raw_record.metadata), said_at(record.metadata)
                 # The same time: a request kept before a model could judge it.

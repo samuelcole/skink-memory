@@ -330,3 +330,14 @@ async def test_a_message_forgotten_whole_can_still_repeat_one_of_its_facts(tmp_p
     async with mcp_client(backend='milamem', storage=tmp_path, llm='client', sampling_callback=judge) as session:
         await session.call_tool('retain', {'content': both}, meta=between)
         assert sorted(await _listed(session)) == [JULIE, CELLO]
+
+
+async def test_an_older_message_does_not_rewrite_a_newer_edit(tmp_path):
+    old, new = ("The user's project page is https://example.org/%s." % page for page in ('Docs', 'docs'))
+    async with mcp_client(backend='milamem', storage=tmp_path) as session:
+        await session.call_tool('retain', {'content': old}, meta=_ago(6))
+        [row] = (await session.call_tool('memory_list', {})).structuredContent['memories']
+        await session.call_tool('memory_edit', {'id': row['id'], 'content': new}, meta=_ago(2))
+    async with mcp_client(backend='milamem', storage=tmp_path, llm='client', sampling_callback=_asks({old: [old]}, [])) as session:
+        await session.call_tool('retain', {'content': old}, meta=_ago(4))
+        assert await _listed(session) == [new]
