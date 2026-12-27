@@ -185,6 +185,17 @@ async def test_the_newest_request_to_forget_counts(tmp_path, late):
         assert await _listed(session) == [KARL]
 
 
+async def test_without_a_model_only_what_was_forgotten_before_comes_back_late(tmp_path):
+    async with mcp_client(backend='milamem', storage=tmp_path) as session:
+        for day, said in ((1, KARL), (2, 'Forget Karl.')):
+            await session.call_tool('retain', {'content': said}, meta=_said(day))
+        assert KARL not in await _listed(session)
+        for said in (CELLO, KARL):
+            await session.call_tool('retain', {'content': said, 'late': True}, meta=_said(3))
+        listed = await _listed(session)
+        assert KARL in listed and CELLO not in listed
+
+
 @pytest.mark.parametrize('again', [[JULIE], [CELLO]])
 async def test_a_message_that_also_said_something_forgotten_can_repeat_the_rest(tmp_path, again):
     """The model can write fewer facts the second time, also only the one

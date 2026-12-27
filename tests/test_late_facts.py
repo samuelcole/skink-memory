@@ -271,6 +271,17 @@ def test_forgotten_twice_and_said_in_between_stays_forgotten(memory: Memory, lat
     assert PARTY not in newest_first(memory)
 
 
+def test_forgotten_in_the_list_after_an_older_request_stays_forgotten(memory: Memory, late) -> None:
+    """The newest request to forget is the one made in the list. An older one,
+    typed, comes late, and then so does what was said between the two."""
+    memory.say(PARTY)
+    forget(memory, "list")  # now, which is after every day here
+    late(2, FORGET_JULIE, [FORGET_JULIE])
+    late(3, PARTY, [PARTY])
+    assert memory.recalled()[PARTY] is True
+    assert PARTY not in newest_first(memory)
+
+
 def test_forgotten_before_and_said_again_late_counts(memory: Memory, late, monkeypatch) -> None:
     memory.say(PARTY)
     store = memory.engine._load_canonical_store()

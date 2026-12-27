@@ -187,13 +187,12 @@ def _said_since_forgotten(
         return False
     # One from before it was last said or restored isn't why it's marked.
     asked = [at for at in asked if at >= since]
-    if asked:
-        # When it was typed: a model may have taken a while to judge it.
-        return said > max(asked)
-    # Forgotten from the list, or marked in an import.
+    # The mark can be newer than those: made in the list, or in an import.
     mark = record.metadata[forgotten.FORGOTTEN_META_KEY]
     when = parse_temporal_timestamp(mark.get("at") if isinstance(mark, dict) else None)
-    return when is not None and said > when.timestamp()
+    if when is None:
+        return False
+    return said > max([*asked, when.timestamp()])
 
 
 def _repeats_forgotten(
