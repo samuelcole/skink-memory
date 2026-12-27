@@ -219,18 +219,21 @@ def without_sealed_message(obj: dict[str, Any], origin: str, sealed: set[tuple[s
     return {**obj, ENGINE_KEY: held}
 
 
-def _shared_source(obj: dict[str, Any]) -> tuple[str, str] | None:
+def _shared_sources(obj: dict[str, Any]) -> set[tuple[str, str]]:
     held = obj.get(ENGINE_KEY)
-    ref = held.get("shared_source") if isinstance(held, dict) else None
-    if isinstance(ref, dict) and isinstance(ref.get("origin"), str) and isinstance(ref.get("raw_id"), str):
-        return ref["origin"], ref["raw_id"]
-    return None
+    refs = held.get("shared_source") if isinstance(held, dict) else None
+    if not isinstance(refs, list):
+        return set()
+    return {
+        (ref["origin"], ref["raw_id"]) for ref in refs
+        if isinstance(ref, dict) and isinstance(ref.get("origin"), str) and isinstance(ref.get("raw_id"), str)
+    }
 
 
-def _with_shared_source(obj: dict[str, Any], ref: tuple[str, str]) -> dict[str, Any]:
+def _with_shared_sources(obj: dict[str, Any], refs: set[tuple[str, str]]) -> dict[str, Any]:
     held = obj.get(ENGINE_KEY)
-    link = {"origin": ref[0], "raw_id": ref[1]}
-    return {**obj, ENGINE_KEY: {**(held if isinstance(held, dict) else {}), "shared_source": link}}
+    links = [{"origin": origin, "raw_id": raw_id} for origin, raw_id in sorted(_shared_sources(obj) | refs)]
+    return {**obj, ENGINE_KEY: {**(held if isinstance(held, dict) else {}), "shared_source": links}}
 
 
 def _shared_messages(records, refs: set[tuple[str, str]]) -> set[tuple[str, str]]:
@@ -270,8 +273,7 @@ def sealed_messages(raw_store, canonical_store, local_origin: str) -> set[tuple[
         texts = derived | ({raw.content} if raw is not None else set())
         obj = imported.get("object") or {}
         texts |= _messages(obj)
-        if ref := _shared_source(obj):
-            refs.add(ref)
+        refs.update(_shared_sources(obj))
         found |= {(_identity(record, local_origin)[0], text) for text in (record.content, *texts)}
     return found | _shared_messages(canonical_store.records, refs)
 
@@ -321,7 +323,7 @@ def export_bundle(storage_dir: Path, *, now: datetime | None = None) -> dict[str
         if OMP_META_KEY in record.metadata:
             for text in _said_in({"metadata": record.metadata}, None):
                 if text in local_sources:
-                    obj = _with_shared_source(obj, (origin, local_sources[text]))
+                    obj = _with_shared_sources(obj, {(origin, local_sources[text])})
         if identities[record.id] in parents_by_rev:
             obj["ancestors"] = _ancestors(identities[record.id], parents_by_rev)
         memories.append(without_sealed_message(obj, identities[record.id][0], sealed_text))
@@ -752,15 +754,15 @@ class _Importer:
         held_revs = {_identity(r, self.local_origin)[2]: (i, r) for i, r in held}
         if _covers(self._tombstones(key), rev):
             self.omitted_text |= {(origin, text) for text in (obj["body"], *_messages(obj))}
-            if ref := _shared_source(obj):
-                self.omitted_sources.add(ref)
+            if sources := _shared_sources(obj):
+                self.omitted_sources.update(sources)
                 # A linked sibling can arrive in a later bundle. Keep only
                 # the link on the imported tombstone holder, never the body.
                 for index, holder in self._records(key):
                     imported = holder.metadata.get(OMP_META_KEY)
                     if imported and _covers(_tombstones_of(holder), rev):
                         refs = {tuple(item) for item in imported.get("omitted_sources", [])}
-                        imported = {**imported, "omitted_sources": sorted(refs | {ref})}
+                        imported = {**imported, "omitted_sources": sorted(refs | sources)}
                         self.canonical_store.records[index] = holder.model_copy(
                             update={"metadata": {**holder.metadata, OMP_META_KEY: imported}}
                         )
@@ -774,8 +776,8 @@ class _Importer:
             engine = obj.get(ENGINE_KEY)
             if previous and isinstance(engine, dict) and engine.get("source_left_out") == "sealed":
                 self.omitted_text |= {(origin, text) for text in _messages(previous["object"])}
-            if previous and (ref := _shared_source(obj)):
-                previous = {**previous, "object": _with_shared_source(previous["object"], ref)}
+            if previous and (sources := _shared_sources(obj)):
+                previous = {**previous, "object": _with_shared_sources(previous["object"], sources)}
                 self.canonical_store.records[index] = record.model_copy(
                     update={"metadata": {**record.metadata, OMP_META_KEY: previous}}
                 )

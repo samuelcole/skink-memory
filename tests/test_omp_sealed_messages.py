@@ -185,9 +185,9 @@ def test_dedup_can_attach_a_local_message_to_an_imported_fact(store, tmp_path, t
     assert set(before) == {DOG, DIET}
     older = export_bundle(copy)
     if transfer:
-        assert before[DOG]["skink.milamem"]["shared_source"] == {
-            "origin": older["origin"], "raw_id": before[DIET]["skink.milamem"]["raw"]["id"]
-        }
+        assert before[DOG]["skink.milamem"]["shared_source"] == [
+            {"origin": older["origin"], "raw_id": before[DIET]["skink.milamem"]["raw"]["id"]}
+        ]
         copy = tmp_path / "next"
         if transfer == "existing":
             import_bundle(original, copy)
@@ -197,7 +197,9 @@ def test_dedup_can_attach_a_local_message_to_an_imported_fact(store, tmp_path, t
             monkeypatch.setitem(FACTS, message, [CHESS, DOG])
             memory = build_memory_system("milamem", storage_dir=copy, llm="client", embedding="st:all-MiniLM-L6-v2")
             memory.retain(content=message, metadata={PROVENANCE_META_KEY: USER_TURN})
-            assert set(_export(copy)) == {DOG, DIET, CHESS}
+            combined = _export(copy)
+            assert set(combined) == {DOG, DIET, CHESS}
+            assert len(combined[DOG]["skink.milamem"]["shared_source"]) == 2
             import_bundle(export_bundle(copy), tmp_path / "third")
             copy = tmp_path / "third"
     _seal(copy, DOG)
