@@ -4,12 +4,15 @@ with each. Once one of them is sealed, its words mustn't leave with the others."
 from __future__ import annotations
 
 import json
+import os
+import stat
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from omp_validate import validate_export
 from skink_memory.backends import build_memory_system
+from skink_memory.cli import run_export
 from skink_memory.engine import keep
 from skink_memory.memory_list import MemoryList
 from skink_memory.omp_exchange import export_bundle, import_bundle
@@ -77,6 +80,25 @@ def test_an_export_leaves_out_the_message_a_sealed_memory_came_from(store):
     # A message with nothing sealed in it still travels whole.
     assert after[CHESS] == before[CHESS]
     assert "Biscuit" in (store / "raw.json").read_text(), "sealed, never erased"
+
+
+@pytest.mark.parametrize("option", [None, "--out", "--bundle"], ids=["stdout", "file", "bundle"])
+def test_cli_export_keeps_sealed_words_out(store, tmp_path, capsys, option):
+    _seal(store, DOG)
+    target = tmp_path / "export"
+    args = ["--storage", str(store)]
+    if option:
+        args.extend([option, str(target)])
+    run_export(args)
+    text = capsys.readouterr().out
+    if option:
+        files = list(target.iterdir()) if option == "--bundle" else [target]
+        if os.name == "posix":
+            for path in files:
+                assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        text += "".join(path.read_text() for path in files)
+    assert DIET in text
+    assert "Biscuit" not in text
 
 
 def test_an_export_without_the_message_imports_and_exports_again(store, tmp_path):
