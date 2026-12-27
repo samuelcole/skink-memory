@@ -54,9 +54,14 @@ def valid_turn_id(value: Any) -> bool:
 
 def _load(path: Path) -> dict[str, dict[str, Any]]:
     """Damaged, it's as if there were none: a message may then be saved twice,
-    but saving goes on."""
+    but saving goes on. One that can't be read may be whole, and the next save
+    would replace it, so then nothing is written: OSError."""
     try:
-        turns = json.loads(path.read_bytes())["turns"]
+        data = path.read_bytes()
+    except FileNotFoundError:
+        return {}
+    try:
+        turns = json.loads(data)["turns"]
         return {
             turn: entry
             for turn, entry in turns.items()
@@ -66,7 +71,7 @@ def _load(path: Path) -> dict[str, dict[str, Any]]:
             and isinstance(entry["said"], str)
             and ("record" not in entry or isinstance(entry["record"], str) and isinstance(entry["canonical"], bool))
         }
-    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
         return {}
 
 
@@ -153,10 +158,15 @@ class Turns:
             said = save()
         finally:
             SAVING.reset(token)
-        try:
-            if final(said):
+        if final(said):
+            try:
                 self._note(turn, {"chat": chat, "at": now(), "said": said})
-            elif said.startswith(FAILED_TO_RETAIN):
+            except OSError as error:
+                # Sent again, it could get another answer. So this is none.
+                return f"{FAILED_TO_RETAIN}{error}"
+            return said
+        try:
+            if said.startswith(FAILED_TO_RETAIN):
                 self.settle()
             elif turn in self.turns:
                 self._done(self.turns[turn])

@@ -290,6 +290,12 @@ def build_server(
                 return _error(reason)
             metadata = {PROVENANCE_META_KEY: provenance}
 
+            async def saved(operation) -> str:
+                try:
+                    return await write(operation)
+                except OSError as error:  # turns.json can't be read
+                    return f"{FAILED_TO_RETAIN}{error}"
+
             def save() -> str:
                 return memory.retain(content=arguments["content"], metadata=metadata)
 
@@ -299,13 +305,13 @@ def build_server(
                 if not valid_turn_id(turn):
                     return _error(f"{TURN_META_KEY} must be 32 lowercase hexadecimal digits")
                 try:
-                    said = await write(
+                    said = await saved(
                         lambda: turns.once(turn, provenance["chat_id"], save, final=lambda said: said == TOO_LATE)
                     )
                 except OtherTask:
                     return _error(f"{TURN_META_KEY} belongs to a message in another task")
             else:
-                said = await write(save)
+                said = await saved(save)
             # The client may ask again, once its model can answer.
             if said == NOT_JUDGED:
                 return {"stored": False, "reason": NOT_JUDGED}

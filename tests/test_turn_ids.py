@@ -128,6 +128,21 @@ async def test_too_late_stays_too_late(tmp_path, judge):
     assert service.raw() == []
 
 
+async def test_too_late_is_no_answer_until_it_is_noted(tmp_path, judge, monkeypatch):
+    from skink_memory import turns
+
+    def full(*args, **kwargs):
+        raise OSError("No space left on device")
+
+    service = Service(tmp_path)
+    with monkeypatch.context() as patch:
+        patch.setattr(turns, "write_private", full)
+        said = await service.say("I like birch.", ONE, late=True)
+    assert said == {"stored": False, "reason": "The memory couldn't be saved."}, "it can't promise to say so again"
+    assert (await service.say("I like birch.", ONE, late=True))["reason"].startswith("Too late")
+    assert (await Service(tmp_path).say("I like birch.", ONE))["reason"].startswith("Too late")
+
+
 async def test_a_retry_does_not_undo_what_came_since(tmp_path, judge):
     service = Service(tmp_path)
     await service.say("I like birch.", ONE)
@@ -272,3 +287,24 @@ async def test_a_damaged_index_stops_nothing(tmp_path, judge):
         (tmp_path / "turns.json").write_text(damaged)
         assert await Service(tmp_path).say("I like birch.", ONE) == {"stored": True}
         assert re.search(ONE, (tmp_path / "turns.json").read_text())
+
+
+async def test_an_index_that_cannot_be_read_is_not_an_empty_one(tmp_path, judge, monkeypatch):
+    await Service(tmp_path).say("I like birch.", ONE)
+    index, service = tmp_path / "turns.json", Service(tmp_path)
+    before, read = index.read_bytes(), Path.read_bytes
+
+    def broken(path):
+        if path == index:
+            raise OSError("Input/output error")
+        return read(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_bytes", broken)
+        for turn in (TWO, None):
+            assert await service.say("I like maple.", turn) == {"stored": False, "reason": "The memory couldn't be saved."}
+        assert (await service.call("delete", {"query": "birch"})).isError
+    assert (index.read_bytes(), service.raw()) == (before, ["I like birch."]), "something was changed"
+    assert await service.say("I like maple.", TWO) == {"stored": True}
+    assert await service.say("I like birch.", ONE) == {"stored": True}
+    assert service.raw() == ["I like birch.", "I like maple."]
