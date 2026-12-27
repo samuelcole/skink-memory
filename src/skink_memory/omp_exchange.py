@@ -219,12 +219,38 @@ def without_sealed_message(obj: dict[str, Any], origin: str, sealed: set[tuple[s
     return {**obj, ENGINE_KEY: held}
 
 
+def _shared_source(obj: dict[str, Any]) -> tuple[str, str] | None:
+    held = obj.get(ENGINE_KEY)
+    ref = held.get("shared_source") if isinstance(held, dict) else None
+    if isinstance(ref, dict) and isinstance(ref.get("origin"), str) and isinstance(ref.get("raw_id"), str):
+        return ref["origin"], ref["raw_id"]
+    return None
+
+
+def _shared_messages(records, refs: set[tuple[str, str]]) -> set[tuple[str, str]]:
+    """Resolve links only against imported envelopes, never local records."""
+    found = set()
+    if not refs:
+        return found
+    for record in records:
+        imported = record.metadata.get(OMP_META_KEY)
+        if not imported:
+            continue
+        obj, origin = imported["object"], imported["origin"]
+        held = obj.get(ENGINE_KEY)
+        raw = held.get("raw") if isinstance(held, dict) else None
+        if isinstance(raw, dict) and isinstance(raw.get("id"), str) and (origin, raw["id"]) in refs:
+            found |= {(origin, text) for text in _messages(obj)}
+    return found
+
+
 def sealed_messages(raw_store, canonical_store, local_origin: str) -> set[tuple[str, str]]:
     """(origin, text) of each sealed memory and of the messages it came from.
     With the origin, because another store's tombstone doesn't reach ours."""
     raw_by_id = {record.id: record for record in raw_store.records}
     tombstones = _tombstone_index(canonical_store.records, local_origin)
     found = set()
+    refs = set()
     for record in canonical_store.records:
         if not _sealed(record, local_origin, tombstones):
             continue
@@ -234,9 +260,12 @@ def sealed_messages(raw_store, canonical_store, local_origin: str) -> set[tuple[
         derived = _said_in({"metadata": record.metadata}, None)
         found |= {(local_origin, text) for text in derived}
         texts = derived | ({raw.content} if raw is not None else set())
-        texts |= _messages((record.metadata.get(OMP_META_KEY) or {}).get("object") or {})
+        obj = (record.metadata.get(OMP_META_KEY) or {}).get("object") or {}
+        texts |= _messages(obj)
+        if ref := _shared_source(obj):
+            refs.add(ref)
         found |= {(_identity(record, local_origin)[0], text) for text in (record.content, *texts)}
-    return found
+    return found | _shared_messages(canonical_store.records, refs)
 
 
 # Export
@@ -267,12 +296,27 @@ def export_bundle(storage_dir: Path, *, now: datetime | None = None) -> dict[str
     }
     sealed_ids = {record.id for record in sealed}
     sealed_text = sealed_messages(raw_store, canonical_store, origin)
+    # A fact deduplicated against an import still shares the new message
+    # with local siblings. Link to their raw record, not a copy of its words.
+    local_sources = {
+        raw.content: raw.id for record in records
+        if OMP_META_KEY not in record.metadata and record.id not in sealed_ids
+        and (raw := raw_by_id.get(record.raw_source_id)) is not None
+        and (origin, raw.content) not in sealed_text
+    }
     memories = []
     for record in records:
         if _is_placeholder(record) or record.id in sealed_ids:
             continue
         links = [_link(identities[old], origin) for old in superseded_by_successor.get(record.id, [])]
         obj = _export_record(record, raw_by_id.get(record.raw_source_id), links, identities, origin, exported_at)
+        if OMP_META_KEY in record.metadata:
+            for text in _said_in({"metadata": record.metadata}, None):
+                if text in local_sources:
+                    held = obj.get(ENGINE_KEY, {})
+                    if isinstance(held, dict):
+                        ref = {"origin": origin, "raw_id": local_sources[text]}
+                        obj[ENGINE_KEY] = {**held, "shared_source": ref}
         if identities[record.id] in parents_by_rev:
             obj["ancestors"] = _ancestors(identities[record.id], parents_by_rev)
         memories.append(without_sealed_message(obj, identities[record.id][0], sealed_text))
@@ -615,6 +659,7 @@ class _Importer:
         self.provenance = import_provenance()
         self.created: list[CanonicalMemoryRecord] = []
         self.omitted_text: set[tuple[str, str]] = set()
+        self.omitted_sources: set[tuple[str, str]] = set()
         self.by_identity: dict[tuple[str, str], list[int]] = {}
         for index, record in enumerate(canonical_store.records):
             origin, identifier, _ = _identity(record, local_origin)
@@ -702,6 +747,8 @@ class _Importer:
         held_revs = {_identity(r, self.local_origin)[2]: r for _, r in held}
         if _covers(self._tombstones(key), rev):
             self.omitted_text |= {(origin, text) for text in (obj["body"], *_messages(obj))}
+            if ref := _shared_source(obj):
+                self.omitted_sources.add(ref)
             return {**entry, "outcome": "omitted", "reason": "forgotten at its origin"}
         if rev in held_revs:
             # A corrected copy can withdraw the source without changing the
@@ -852,6 +899,7 @@ class _Importer:
         to import. It doesn't come in with the others from that message."""
         if not self.omitted_text:
             return
+        self.omitted_text |= _shared_messages(self.canonical_store.records, self.omitted_sources)
         # A matching delete request may also have arrived earlier. Leave it
         # on disk, but don't forward it again, even on a later export.
         for index, raw in enumerate(self.raw_store.records):

@@ -170,17 +170,37 @@ def test_a_later_copy_identifies_the_source_of_an_existing_sibling(store, tmp_pa
     assert DIET in json.dumps(found) and "Biscuit" not in json.dumps(found)
 
 
-def test_dedup_can_attach_a_local_message_to_an_imported_fact(store, tmp_path):
+@pytest.mark.parametrize("transfer", [False, True])
+def test_dedup_can_attach_a_local_message_to_an_imported_fact(store, tmp_path, transfer):
     copy = tmp_path / "copy"
     dog = _export(store)[DOG]
     dog.pop("skink.milamem")
     import_bundle({**export_bundle(store), "memories": [dog]}, copy)
     memory = build_memory_system("milamem", storage_dir=copy, llm="client", embedding="st:all-MiniLM-L6-v2")
     memory.retain(content=MESSAGE, metadata={PROVENANCE_META_KEY: USER_TURN})
-    assert set(_export(copy)) == {DOG, DIET}
+    before = _export(copy)
+    assert set(before) == {DOG, DIET}
+    older = export_bundle(copy)
+    if transfer:
+        assert before[DOG]["skink.milamem"]["shared_source"] == {
+            "origin": older["origin"], "raw_id": before[DIET]["skink.milamem"]["raw"]["id"]
+        }
+        copy = tmp_path / "next"
+        import_bundle(older, copy)
     _seal(copy, DOG)
     assert _export(copy)[DIET]["skink.milamem"]["source_left_out"] == "sealed"
     assert "Biscuit" not in json.dumps(export_bundle(copy))
+    if transfer:
+        runtime = OmpRuntime(copy, _memory(copy))
+        found = runtime.lookup({"identifier": before[DIET]["identifier"], "origin": older["origin"]})
+        recalled = runtime.recall({"query": "vegetarian"})
+        for result in (found, recalled):
+            assert DIET in json.dumps(result) and "Biscuit" not in json.dumps(result)
+        restored = tmp_path / "restored"
+        import_bundle({**export_bundle(copy), "memories": []}, restored)
+        import_bundle(older, restored)
+        assert DIET in _export(restored)
+        assert "Biscuit" not in json.dumps(export_bundle(restored))
 
 
 def test_raw_log_after_two_imports(store, tmp_path):
