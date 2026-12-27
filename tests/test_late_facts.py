@@ -492,3 +492,18 @@ def test_a_late_request_leaves_what_was_restored_since(memory: Memory, late, tim
     for _ in range(times):
         late(2, "Forget that I'm in debt.", [DEBT, FORGET_DEBT])
         assert memory.recalled() == {DEBT: False, FORGET_DEBT: False}
+
+
+def test_a_late_paraphrase_gets_the_time_it_was_forgotten_in_the_list(memory: Memory, late) -> None:
+    """A late request names the first one, which was forgotten in the list after
+    it. The paraphrase that comes next was forgotten then too, not only when
+    the request was typed, so saying it again before that changes nothing."""
+    other = "Julie will be at Tom's party."
+    memory.say(PARTY)
+    forget(memory, "list")
+    late(3, FORGET_JULIE, [FORGET_JULIE])
+    late(2, other, [other])
+    marks = [one(memory, content)["metadata"][forgotten.FORGOTTEN_META_KEY]["at"] for content in (PARTY, other)]
+    assert marks[0] == marks[1]
+    late(4, other, [other])
+    assert other not in newest_first(memory)
