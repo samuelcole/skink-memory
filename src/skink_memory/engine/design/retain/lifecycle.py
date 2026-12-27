@@ -17,7 +17,7 @@ from ...keep import (
     typed_by_user,
     repeats_request,
 )
-from ...temporal import resolve_temporal_metadata, said_at
+from ...temporal import parse_temporal_timestamp, resolve_temporal_metadata, said_at
 from ..canonical_helpers import (
     _apply_verdict,
     _normalized_text,
@@ -161,6 +161,32 @@ def _not_since(
         and not _same_message(record, request)
         and max(said_at(record.metadata), forgotten.restored_at(record)) <= asked
     }
+
+
+def _said_since_forgotten(
+    canonical_store: CanonicalMemoryStoreState, record: CanonicalMemoryRecord, said: float
+) -> bool:
+    """Whether something typed at `said` is newer than the mark on `record`.
+    Another chat can send an older message after the request to forget, without
+    knowing it's late. If that can't be told, the memory stays forgotten."""
+    since = max(said_at(record.metadata), forgotten.restored_at(record))
+    asked = [
+        said_at(request.metadata)
+        for request in canonical_store.records
+        if forgotten.is_request(request)
+        and record.id in (request.metadata.get(same_thing.NEWS_ABOUT_META_KEY) or ())
+    ]
+    if float("-inf") in asked:
+        return False
+    # One from before it was last said or restored isn't why it's marked.
+    asked = [at for at in asked if at >= since]
+    if asked:
+        # When it was typed: a model may have taken a while to judge it.
+        return said > max(asked)
+    # Forgotten from the list, or marked in an import.
+    mark = record.metadata[forgotten.FORGOTTEN_META_KEY]
+    when = parse_temporal_timestamp(mark.get("at") if isinstance(mark, dict) else None)
+    return when is not None and said > when.timestamp()
 
 
 def _mark_forgotten(canonical_store: CanonicalMemoryStoreState, request_id: str) -> None:
@@ -331,6 +357,39 @@ class RetainLifecycle:
         # message itself is the memory.
         facts = judged.facts if judged is not None and judged.keep else []
         memories = facts or [content]
+        if typed_by_user(metadata):
+            canonical_store = runtime._load_canonical_store()
+            repeated = [
+                record
+                for record in canonical_store.records
+                if record.status == "active"
+                and forgotten.is_marked(record)
+                and (
+                    any(runtime._is_duplicate(words, [record]) for words in (content, *memories))
+                    or (record.metadata.get(DERIVED_FROM_META_KEY) or {}).get("content") == content
+                )
+            ]
+            # Left out only if all it says is forgotten since. One that says
+            # more is saved, and so is one that can bring any of it back or
+            # that asks to forget something. Capitals count here: they can make
+            # it another address.
+            same_words = {record.content.strip() for record in repeated}
+            if (
+                (content.strip() in same_words or all(memory.strip() in same_words for memory in memories))
+                and not any(memory.startswith(ASKED_TO_FORGET) for memory in memories)
+                and not any(
+                    _said_since_forgotten(canonical_store, record, said_at(metadata))
+                    for record in repeated
+                )
+            ):
+                return RetainOutcome(
+                    message=TOO_LATE,
+                    status="skipped",
+                    raw_write_count=0,
+                    canonical_write_count=0,
+                    stored_raw_count=len(runtime._load_raw_store().records),
+                    stored_canonical_count=len(canonical_store.records),
+                )
 
         # Candidate lookup runs before either store is touched, so an
         # embedding failure here leaves both stores untouched.
@@ -478,9 +537,10 @@ class RetainLifecycle:
         if typed_by_user(raw_record.metadata):
             # And no longer forgotten, whoever said it first.
             again = [
-                record.id
+                record
                 for record in canonical_store.records
-                if forgotten.is_marked(record)
+                if record.status == "active"
+                and forgotten.is_marked(record)
                 and (
                     any(runtime._is_duplicate(memory, [record]) for memory in memories)
                     # The same message, which the model may write up differently.
@@ -489,7 +549,13 @@ class RetainLifecycle:
                     and (record.metadata.get(DERIVED_FROM_META_KEY) or {}).get("content") == content
                 )
             ]
-            said_again = bool(forgotten.clear(canonical_store, again))
+            said_again = bool(again)
+            since = [
+                record.id
+                for record in again
+                if _said_since_forgotten(canonical_store, record, said_at(raw_record.metadata))
+            ]
+            forgotten.clear(canonical_store, since)
             for position, record in enumerate(canonical_store.records):
                 said, before = said_at(raw_record.metadata), said_at(record.metadata)
                 # The same time: a request kept before a model could judge it.
