@@ -47,6 +47,7 @@ from skink_memory.provenance import (
     validate_mcp_provenance,
 )
 from skink_memory.sampling import ClientModel
+from skink_memory.turns import TURN_META_KEY, OtherTask, Turns, valid_turn_id
 
 if TYPE_CHECKING:
     # Imported lazily at run time: backends.py sets the model cache first.
@@ -247,6 +248,7 @@ def build_server(
     server = mcp.server.lowlevel.Server("skink-memory")
     tools = SiteToolStore(maps.dir.parent)
     listed = MemoryList(maps.dir.parent)
+    turns = Turns(maps.dir.parent, memory)
     # The engine runs off the event loop, so its sampling requests to the client
     # can go out and come back mid-call. Writes take turns; recall doesn't wait
     # for them, since every operation reloads the stores and saves atomically,
@@ -259,7 +261,7 @@ def build_server(
         try:
             with anyio.CancelScope(shield=True):
                 async with writes:
-                    return await anyio.to_thread.run_sync(operation)
+                    return await anyio.to_thread.run_sync(lambda: (turns.settle(), operation())[1])
         finally:
             await anyio.lowlevel.checkpoint()  # see _in_thread
 
@@ -287,7 +289,23 @@ def build_server(
             if reason is not None:
                 return _error(reason)
             metadata = {PROVENANCE_META_KEY: provenance}
-            said = await write(lambda: memory.retain(content=arguments["content"], metadata=metadata))
+
+            def save() -> str:
+                return memory.retain(content=arguments["content"], metadata=metadata)
+
+            meta = server.request_context.meta.model_extra or {}
+            if TURN_META_KEY in meta:
+                turn = meta[TURN_META_KEY]
+                if not valid_turn_id(turn):
+                    return _error(f"{TURN_META_KEY} must be 32 lowercase hexadecimal digits")
+                try:
+                    said = await write(
+                        lambda: turns.once(turn, provenance["chat_id"], save, final=lambda said: said == TOO_LATE)
+                    )
+                except OtherTask:
+                    return _error(f"{TURN_META_KEY} belongs to a message in another task")
+            else:
+                said = await write(save)
             # The client may ask again, once its model can answer.
             if said == NOT_JUDGED:
                 return {"stored": False, "reason": NOT_JUDGED}

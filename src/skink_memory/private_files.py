@@ -23,7 +23,7 @@ from pathlib import Path
 _FOR_OTHERS = 0o077
 # What agent_maps.py calls its files, and did call its temporary ones.
 _MAP_FILE = re.compile(r"[0-9a-f]{32}\.(json|tmp)|\.[0-9a-f]{32}\.json\.[a-z0-9_]{8}\.tmp")
-_STORE_FILES = ("raw.json", "canonical.json", "canonical.embeddings.json", "skink-origin", "omp-idempotency.json", "writer.lock")
+_STORE_FILES = ("raw.json", "canonical.json", "canonical.embeddings.json", "skink-origin", "omp-idempotency.json", "turns.json", "writer.lock")
 _TEMP = re.compile(r"\.(.+)\.[a-z0-9_]{8}\.tmp")
 
 
@@ -41,15 +41,19 @@ def private_dir(path: Path) -> None:
         _tighten(path, directory=True)
 
 
-def write_private(path: Path, data: str | bytes) -> None:
+def write_private(path: Path, data: str | bytes, *, sync: bool = False) -> None:
     """Replaces the whole file at once, so a write that fails, or a crash, leaves
-    the old one. A new file, because the old one can already be open to others."""
+    the old one. A new file, because the old one can already be open to others.
+    `sync`: it's on the disk before this returns."""
     private_dir(path.parent)
     file, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
         with os.fdopen(file, "wb") as handle:
             tighten_file(Path(temporary))
             handle.write(data.encode("utf-8") if isinstance(data, str) else data)
+            if sync:
+                handle.flush()
+                os.fsync(handle.fileno())
         os.replace(temporary, path)
     except BaseException:
         os.unlink(temporary)
