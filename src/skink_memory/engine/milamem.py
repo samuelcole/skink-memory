@@ -261,6 +261,9 @@ class MilaMemMemorySystem(BaseMemorySystem):
             self._delete_strategy,
             query_planner=self._delete_query_planner,
         )
+        # Refuse a store that can't be read now, not at the first save.
+        self._load_raw_store()
+        self._load_canonical_store()
 
     def prime_memory_entries(self, entries: list[MemoryEntry]) -> None:
         for entry in entries:
@@ -568,16 +571,7 @@ class MilaMemMemorySystem(BaseMemorySystem):
     def _delete_impl(self, query: str) -> MemoryOperationResult:
         stripped_query = query.strip()
         strategy = self.config.delete_strategy.selection_mode.value
-        raw_store = self._load_raw_store()
-        raw_store.records.append(
-            RawMemoryRecord(
-                id=uuid.uuid4().hex,
-                content=query,
-                metadata={"record_type": "delete_request"},
-                sequence=_next_sequence(raw_store.records),
-            )
-        )
-        self._save_raw_store(raw_store)
+
         if not stripped_query:
             message = "Delete request requires a non-empty query."
             return MemoryOperationResult(
@@ -603,7 +597,19 @@ class MilaMemMemorySystem(BaseMemorySystem):
                 },
             )
 
+        # Read before the request is recorded, so a store that can't be read
+        # leaves nothing changed.
         canonical_store = self._load_canonical_store()
+        raw_store = self._load_raw_store()
+        raw_store.records.append(
+            RawMemoryRecord(
+                id=uuid.uuid4().hex,
+                content=query,
+                metadata={"record_type": "delete_request"},
+                sequence=_next_sequence(raw_store.records),
+            )
+        )
+        self._save_raw_store(raw_store)
 
         def rank_delete_candidates(
             entries: list[MemoryEntry],
@@ -687,6 +693,7 @@ class MilaMemMemorySystem(BaseMemorySystem):
                 status="skipped",
                 result={"summary": summary, "supported": True, "changed_count": 0},
             )
+        self._load_raw_store()  # Don't rewrite canonical if its source log can't be read.
         outcome = self._consolidation_lifecycle.run(self)
         if outcome.changed_count:
             summary = (

@@ -69,9 +69,17 @@ def open_storage(storage: Path) -> None:
     and the files skink-memory keeps there: any others aren't its to change, and
     nor is a folder that only happens to be named as the storage."""
     private_dir(storage)
+    tighten_storage(storage)
+
+
+def tighten_storage(storage: Path) -> None:
+    """Restrict existing files without creating a store or taking its lock."""
     if os.name == "nt":
         return
-    storage = storage.resolve()  # a link to it is as good as its name
+    try:
+        storage = storage.resolve(strict=True)
+    except (OSError, RuntimeError):  # Python 3.12 reports link loops as RuntimeError
+        return  # load_stores distinguishes missing from unreadable
     folders = [storage]
     files = [storage / name for name in _STORE_FILES]
     maps = False
