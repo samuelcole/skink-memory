@@ -47,7 +47,13 @@ class Memory:
 
     def forget(self, content: str) -> None:
         store = self.engine._load_canonical_store()
-        assert forgotten.mark(store, [r.id for r in store.records if r.content == content])
+        marked = forgotten.mark(store, [r.id for r in store.records if r.content == content])
+        assert marked
+        # Put the list action between the fixture's two typed messages,
+        # rather than on the day this test happens to run.
+        for record in store.records:
+            if record.id in marked:
+                record.metadata[forgotten.FORGOTTEN_META_KEY]['at'] = f'2026-11-{self.day:02d}T12:00:00Z'
         self.engine._save_canonical_store(store)
 
     def recalled(self) -> dict[str, bool]:
