@@ -128,7 +128,7 @@ def test_a_folder_that_cannot_be_read_stops_nothing(tmp_path, capsys):
     assert _mode(storage) == 0o700 and "agent-maps" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("there", [[], ["raw.json"], ["photo.jpg", "writer.lock", "skink-origin"]])
+@pytest.mark.parametrize("there", [[], ["raw.json"], ["raw.json", "canonical.json"], ["photo.jpg", "writer.lock", "skink-origin"]])
 def test_a_folder_that_is_no_store_keeps_its_permissions(tmp_path, there):
     from skink_memory.private_files import open_storage
 
@@ -185,6 +185,16 @@ def test_a_single_store_file_is_recognized_by_its_records(tmp_path, name):
     (single / name).write_bytes((storage / name).read_bytes())
     open_storage(single)
     assert _open_to_others(single) == []
+
+
+def test_an_empty_versioned_store_is_still_recognized(tmp_path):
+    from skink_memory.private_files import open_storage
+
+    folder = tmp_path / "empty"
+    folder.mkdir()
+    (folder / "raw.json").write_text('{"schema_version":1,"records":[]}')
+    open_storage(folder)
+    assert _open_to_others(folder) == []
 
 
 def test_a_legacy_raw_array_is_a_store(tmp_path):

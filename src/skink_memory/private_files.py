@@ -120,20 +120,23 @@ def _holds_memories(storage: Path) -> bool:
     anyone's, and an export leaves a lock and an origin in any folder it's given."""
     if any(_regular(storage / name) for name in ("canonical.embeddings.json", "omp-idempotency.json")):
         return True
-    stores = [storage / name for name in ("raw.json", "canonical.json") if _regular(storage / name)]
-    if len(stores) != 1:
-        return bool(stores)
-    # A first retain may write just the raw record. Check the format rather
-    # than taking over an unrelated folder on the strength of one generic name.
+    # Even both generic names can occur in an unrelated folder. One valid
+    # store file suffices when its companion is missing or unreadable.
+    return any(_store_file(storage / name) for name in ("raw.json", "canonical.json"))
+
+
+def _store_file(path: Path) -> bool:
+    if not _regular(path):
+        return False
     from .engine.design.storage_type.store_state import CanonicalMemoryStoreState, RawMemoryStoreState
 
-    path = stores[0]
     model = RawMemoryStoreState if path.name == "raw.json" else CanonicalMemoryStoreState
     try:
         data = json.loads(path.read_bytes())
         if model is RawMemoryStoreState and isinstance(data, list):
             data = {"records": data}  # early stores were bare arrays
-        return bool(model.model_validate(data).records)
+        records = model.model_validate(data).records
+        return bool(records) or ("schema_version" in data and data.get("records") == [])
     except (OSError, ValueError, RecursionError):
         return False
 
