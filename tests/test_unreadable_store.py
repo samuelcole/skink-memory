@@ -82,6 +82,7 @@ DAMAGE = {
     "duplicate records": lambda path: path.write_bytes(path.read_bytes().rstrip()[:-1] + b',"records":[]}'),
     "duplicate version": lambda path: path.write_bytes(b'{"schema_version":2,' + path.read_bytes().lstrip()[1:]),
     "too deeply nested": lambda path: path.write_bytes(b'[' * 50000 + b']' * 50000),
+    "invalid memory links": _changed(lambda data: data["records"][0]["metadata"].update({"skink/news_about": 1})),
     "boolean version": _changed(lambda store: store.update(schema_version=True)),
     "written by a later version": _changed(lambda store: store.update(schema_version=2)),
 }
@@ -218,17 +219,24 @@ def test_a_new_folder_is_an_empty_store(tmp_path):
 
 @pytest.mark.skipif(os.name == "nt" or getattr(os, "geteuid", lambda: 1)() == 0, reason="needs permissions that bind")
 @pytest.mark.parametrize("command", ["export", "import"])
-def test_commands_check_before_locking(store, tmp_path, command, capsys):
+@pytest.mark.parametrize("parent", [False, True])
+def test_commands_check_before_locking(store, tmp_path, command, parent, capsys):
     facts = tmp_path / "facts.md"
     facts.write_text("The user has a dog.")
     args = ["export"] if command == "export" else ["import", str(facts), "--to", "milamem"]
-    mode = store.stat().st_mode
-    store.chmod(0)
+    blocked = store.parent if parent else store
+    if parent:
+        # The import source must remain accessible outside the blocked folder.
+        blocked = tmp_path / "blocked"
+        blocked.mkdir()
+        store = store.rename(blocked / "memory")
+    mode = blocked.stat().st_mode
+    blocked.chmod(0)
     try:
         with pytest.raises(SystemExit) as refused:
             cli.main([*args, "--storage", str(store)])
     finally:
-        store.chmod(mode)
+        blocked.chmod(mode)
     assert refused.value.code == 3 and "raw.json" in capsys.readouterr().err
 
 

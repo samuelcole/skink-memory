@@ -76,9 +76,9 @@ def _export_parser() -> argparse.ArgumentParser:
 def run_export(argv: list[str]) -> None:
     parser = _export_parser()
     args = parser.parse_args(argv)
+    load_stores(args.storage)
     if not args.storage.is_dir():
         parser.error(f"there is no memory storage at {args.storage}")
-    load_stores(args.storage)
     with only_writer(args.storage):
         export = export_bundle(args.storage)
     if args.bundle is not None:

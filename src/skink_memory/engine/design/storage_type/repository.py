@@ -6,6 +6,7 @@ from typing import Any, TypeVar
 from pydantic import BaseModel, ValidationError
 
 from skink_memory.engine.heams_api.base import StoreUnreadable
+from skink_memory.engine.same_thing import NEWS_ABOUT_META_KEY
 
 from .canonical_projection import CanonicalMemoryRecord
 from .raw_records import RawMemoryRecord
@@ -46,7 +47,13 @@ def _read_records(path: str, items: Any, model: type[Record]) -> list[Record]:
     records = []
     for number, item in enumerate(items, start=1):
         try:
-            records.append(model.model_validate(item))
+            record = model.model_validate(item)
+            # Recall follows these links. An invalid value would make the
+            # lookup fail and look like an empty result.
+            links = record.metadata.get(NEWS_ABOUT_META_KEY, [])
+            if not isinstance(links, list) or not all(isinstance(link, str) for link in links):
+                raise StoreUnreadable(path, f"record {number} has invalid memory links")
+            records.append(record)
         except ValidationError as error:
             # Pydantic's own message quotes the memory, and this one is printed.
             fields = sorted({".".join(map(str, e["loc"])) or "record" for e in error.errors()})
