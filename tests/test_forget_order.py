@@ -267,3 +267,21 @@ async def test_a_repeated_message_keeps_what_it_asks_to_forget(tmp_path):
         await session.call_tool('retain', {'content': devon}, meta=_ago(4))
         await session.call_tool('retain', {'content': words}, meta=_ago(3))
         assert devon not in await _listed(session)
+
+
+async def test_after_the_clock_moves_back(tmp_path):
+    """A repetition is then dated before the request, so it stays forgotten,
+    and the caller is told. Saying it in other words, or restoring it, works."""
+    other = 'Karl owns a bakery.'
+    judge = _asks({KARL: [KARL], other: [other], 'Forget Karl.': [f'{ASKED}Karl.']}, [])
+    async with mcp_client(backend='milamem', storage=tmp_path, llm='client', sampling_callback=judge) as session:
+        await session.call_tool('retain', {'content': KARL}, meta=_ago(5))
+        [row] = (await session.call_tool('memory_list', {})).structuredContent['memories']
+        await session.call_tool('retain', {'content': 'Forget Karl.'}, meta=_ago(1))
+        reply = (await session.call_tool('retain', {'content': KARL}, meta=_ago(2))).structuredContent
+        assert reply['stored'] is False and reply['reason'].startswith('Too late:')
+        assert await _listed(session) == []
+        assert (await session.call_tool('retain', {'content': other}, meta=_ago(2))).structuredContent == {'stored': True}
+        assert await _listed(session) == [other]
+        await session.call_tool('memory_restore', {'id': row['id']})
+        assert sorted(await _listed(session)) == [other, KARL]
