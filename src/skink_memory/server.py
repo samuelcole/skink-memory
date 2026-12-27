@@ -339,7 +339,26 @@ def build_server(
             return _handle_site_tool(server, tools, name, arguments)
         return _error(f"unknown tool {name!r}")
 
+    _protect_arguments(server)
     return server
+
+
+def _protect_arguments(server: "mcp.server.lowlevel.Server") -> None:
+    # The SDK validates before dispatch, and quotes the rejected input in its
+    # error. Keep its validation and return a normal MCP error without the value.
+    handle = server.request_handlers[types.CallToolRequest]
+
+    async def checked(request: types.CallToolRequest):
+        result = await handle(request)
+        reply = result.root
+        if isinstance(reply, types.CallToolResult) and reply.isError and any(
+            isinstance(part, types.TextContent) and part.text.startswith("Input validation error:")
+            for part in reply.content
+        ):
+            return types.ServerResult(_error("Invalid tool arguments."))
+        return result
+
+    server.request_handlers[types.CallToolRequest] = checked
 
 
 def _retain_provenance(server: "mcp.server.lowlevel.Server") -> tuple[Any, str | None]:
@@ -486,6 +505,7 @@ def build_omp_server(runtime: OmpRuntime) -> "mcp.server.lowlevel.Server":
             return runtime.forget(arguments)
         return _error(f"unknown tool {name!r}")
 
+    _protect_arguments(server)
     return server
 
 
