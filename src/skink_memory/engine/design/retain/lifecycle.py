@@ -359,32 +359,28 @@ class RetainLifecycle:
         memories = facts or [content]
         if typed_by_user(metadata):
             canonical_store = runtime._load_canonical_store()
-            said = said_at(metadata)
-            marked = [
+            repeated = [
                 record
                 for record in canonical_store.records
-                if record.status == "active" and forgotten.is_marked(record)
-            ]
-            held = [
-                record
-                for record in marked
-                if any(runtime._is_duplicate(words, [record]) for words in (content, *memories))
-                and not _said_since_forgotten(canonical_store, record, said)
-            ]
-            # Only if that's all it says. A message that says more is saved, and
-            # so is one that asks to forget something, or that said more before:
-            # that can be remembered again.
-            asks = any(memory.startswith(ASKED_TO_FORGET) for memory in memories)
-            if (
-                not asks
+                if record.status == "active"
+                and forgotten.is_marked(record)
                 and (
-                    runtime._is_duplicate(content, held)
-                    or all(runtime._is_duplicate(memory, held) for memory in memories)
+                    any(runtime._is_duplicate(words, [record]) for words in (content, *memories))
+                    or (record.metadata.get(DERIVED_FROM_META_KEY) or {}).get("content") == content
                 )
+            ]
+            # Left out only if all it says is forgotten since. One that says
+            # more is saved, and so is one that can bring any of it back or
+            # that asks to forget something.
+            if (
+                (
+                    runtime._is_duplicate(content, repeated)
+                    or all(runtime._is_duplicate(memory, repeated) for memory in memories)
+                )
+                and not any(memory.startswith(ASKED_TO_FORGET) for memory in memories)
                 and not any(
-                    (record.metadata.get(DERIVED_FROM_META_KEY) or {}).get("content") == content
-                    and _said_since_forgotten(canonical_store, record, said)
-                    for record in marked
+                    _said_since_forgotten(canonical_store, record, said_at(metadata))
+                    for record in repeated
                 )
             ):
                 return RetainOutcome(

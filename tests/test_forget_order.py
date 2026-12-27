@@ -301,3 +301,32 @@ async def test_after_the_clock_moves_back(tmp_path):
         assert await _listed(session) == [other]
         await session.call_tool('memory_restore', {'id': row['id']})
         assert sorted(await _listed(session)) == [other, KARL]
+
+
+async def test_copies_forgotten_at_different_times_are_told_apart(tmp_path):
+    async with mcp_client(backend='milamem', storage=tmp_path) as session:
+        for hours in (6, 5):
+            await session.call_tool('retain', {'content': KARL}, meta=_ago(hours))
+        rows = (await session.call_tool('memory_list', {})).structuredContent['memories']
+        await session.call_tool('memory_forget', {'id': rows[0]['id']})
+        between = _ago(0)
+        await session.call_tool('memory_forget', {'id': rows[1]['id']})
+        assert await _listed(session) == []
+        await session.call_tool('retain', {'content': KARL}, meta=between)
+        listed = (await session.call_tool('memory_list', {})).structuredContent['memories']
+        assert rows[0]['id'] in [row['id'] for row in listed]
+        assert rows[1]['id'] not in [row['id'] for row in listed]
+
+
+async def test_a_message_forgotten_whole_can_still_repeat_one_of_its_facts(tmp_path):
+    both = f'{JULIE} {CELLO}'
+    async with mcp_client(backend='milamem', storage=tmp_path) as session:
+        await session.call_tool('retain', {'content': JULIE}, meta=_ago(6))
+        await session.call_tool('retain', {'content': both}, meta=_ago(5))
+        await _forget(session, JULIE)
+        between = _ago(0)
+        await _forget(session, both)
+    judge = _asks({both: [JULIE, CELLO]}, [])
+    async with mcp_client(backend='milamem', storage=tmp_path, llm='client', sampling_callback=judge) as session:
+        await session.call_tool('retain', {'content': both}, meta=between)
+        assert sorted(await _listed(session)) == [JULIE, CELLO]
