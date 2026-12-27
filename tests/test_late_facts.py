@@ -219,6 +219,18 @@ def test_milliseconds_count(memory: Memory, late) -> None:
     assert memory.recalled()[PARTY] is True
 
 
+def test_forgotten_twice_and_said_in_between_stays_forgotten(memory: Memory, late) -> None:
+    """The second request is newer than the late repeat, though the memory was
+    marked by the first."""
+    memory.say(PARTY)  # day 1
+    memory.say(FORGET_JULIE)  # day 2
+    memory.day = 3
+    memory.say(FORGET_JULIE)  # day 4
+    late(3, PARTY, [PARTY])
+    assert memory.recalled()[PARTY] is True
+    assert PARTY not in newest_first(memory)
+
+
 def test_forgotten_before_and_said_again_late_counts(memory: Memory, late, monkeypatch) -> None:
     memory.say(PARTY)
     store = memory.engine._load_canonical_store()
