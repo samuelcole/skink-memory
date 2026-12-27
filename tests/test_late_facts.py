@@ -193,16 +193,55 @@ def test_forgetting_something_else_in_the_list_leaves_it(memory: Memory, late, m
     assert memory.recalled() == {PARTY: True, SISTER: False}
 
 
-def test_when_nothing_can_tell_it_is_kept_as_forgotten(memory: Memory, late, monkeypatch) -> None:
+@pytest.fixture
+def silent(memory: Memory, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """No model answers whether a request to forget is about something, while
+    there's anything in the list this returns."""
+    reasons = ["no client model"]
+    answers = same_thing.judge_same_thing
+
+    def judge(*asked: object) -> list[int]:
+        if reasons:
+            raise RuntimeError(reasons[0])
+        return answers(*asked)
+
+    monkeypatch.setattr(same_thing, "judge_same_thing", judge)
+    return reasons
+
+
+@pytest.mark.parametrize("fact, forgotten_since", [(JOB, True), (SISTER, False)])
+def test_when_nobody_can_tell_whether_it_was_forgotten_its_asked_again(
+    memory: Memory, late, silent, fact: str, forgotten_since: bool
+) -> None:
     memory.day = 4
     memory.say(FORGET_JOB)
+    before = files(memory)
+    for _ in range(3):  # as often as Skink's app tries
+        assert late(3, "a late message", [fact]) == retain_lifecycle.NOT_JUDGED
+        after = files(memory)
+        assert {name: after[name] for name in before} == before
+        assert not any(fact in text or "a late message" in text for text in after.values()), "nobody may try again"
+    silent.clear()
+    late(3, "a late message", [fact])
+    assert memory.recalled()[fact] is forgotten_since
+    assert (fact in newest_first(memory)) is not forgotten_since
 
-    def no_model(*_: object) -> list[int]:
-        raise RuntimeError("no client model")
 
-    monkeypatch.setattr(same_thing, "judge_same_thing", no_model)
-    late(3, "I'm job hunting", [JOB])
-    assert memory.recalled()[JOB] is True
+def test_a_name_needs_no_answer(memory: Memory, late, silent) -> None:
+    memory.day = 4
+    memory.say(FORGET_JOB, FORGET_JULIE)
+    late(3, PARTY, [PARTY])
+    assert memory.recalled()[PARTY] is True
+
+
+def test_a_late_request_to_forget_never_waits_for_an_answer(memory: Memory, late, silent) -> None:
+    """Skink's app gives a message up after a few tries, and this mustn't go
+    with it. What else it says is kept too, and not brought up."""
+    memory.say(PARTY)
+    memory.day = 5
+    memory.say(FORGET_JOB)
+    late(3, "I'm job hunting. Forget Julie.", [JOB, FORGET_JULIE])
+    assert memory.recalled() == {PARTY: True, FORGET_JOB: False, JOB: True, FORGET_JULIE: False}
 
 
 def test_a_mark_is_never_dated_before_what_was_said(memory: Memory) -> None:

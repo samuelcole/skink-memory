@@ -95,6 +95,10 @@ class RetainRuntime(Protocol):
 
     def _save_embedding_cache(self) -> None: ...
 
+    def _forget_embeddings(
+        self, contents: list[str], kept: list[CanonicalMemoryRecord]
+    ) -> None: ...
+
     def _is_duplicate(
         self,
         content: str,
@@ -264,6 +268,10 @@ def _already_there(
     return {fact for fact in facts if _normalized_text(fact) in there}
 
 
+class _NobodyCanTell(Exception):
+    """No model answered whether the user asked to forget a late fact."""
+
+
 def _meet_what_came_since(
     runtime: RetainRuntime,
     canonical_store: CanonicalMemoryStoreState,
@@ -271,12 +279,13 @@ def _meet_what_came_since(
     newer: list[CanonicalMemoryRecord],
     typed_words: str,
     similarity_floor: float,
+    must_keep: bool,
 ) -> None:
     """What the user said or did since they typed `late`, applied to it now, as
     it was to what had already arrived (SKK-569): it's marked forgotten, linked
     to newer news about it, or replaced. The newer one always wins. When nothing
-    can tell whether they asked to forget it, it's marked: it stays, and isn't
-    brought up."""
+    can tell whether they asked to forget it, this raises _NobodyCanTell, or, if
+    the message must be kept, it's marked: it stays, and isn't brought up."""
     typed = said_at(late.metadata)
     fact = [late.content]
     model = runtime.config.consolidation.llm_model
@@ -293,6 +302,7 @@ def _meet_what_came_since(
         return CHECKED_ONLY.get() and CHECKED_META_KEY not in record.metadata
 
     forgot: list[float] = []
+    unanswered = False
     # Also a request that has itself been deleted: that took nothing back. But
     # no model is shown it, so it only counts by name.
     requests = [
@@ -310,7 +320,8 @@ def _meet_what_came_since(
                     same_thing.judge_same_thing(model, request.content, fact)
                 )
             except Exception:
-                about = True
+                about = must_keep
+                unanswered = True
         if about:
             link(request)
             forgot.append(said_at(request.metadata))
@@ -340,6 +351,8 @@ def _meet_what_came_since(
     if forgot:
         forgotten.mark(canonical_store, [late.id], at=max(forgot))
         return
+    if unanswered:
+        raise _NobodyCanTell
 
     news = [record for record in newer if not forgotten.is_request(record) and not hidden(record)]
     if not news:
@@ -901,9 +914,31 @@ class RetainLifecycle:
                 and not any(repeats_request(memory, m) for m in memories)
             ):
                 now_there = [r for r in canonical_store.records if r.id in newer_ids]
-                _meet_what_came_since(
-                    runtime, canonical_store, canonical_record, now_there, typed_words, self.similarity_floor
-                )
+                try:
+                    _meet_what_came_since(
+                        runtime,
+                        canonical_store,
+                        canonical_record,
+                        now_there,
+                        typed_words,
+                        self.similarity_floor,
+                        # The client gives up after a few tries, and a request
+                        # to forget mustn't be lost with the rest.
+                        must_keep=any(requests),
+                    )
+                except _NobodyCanTell:
+                    # Nothing else is saved yet, so the client can send it again.
+                    kept = runtime._load_canonical_store().records
+                    if dedup_enabled:
+                        runtime._forget_embeddings(memories, kept)
+                    return RetainOutcome(
+                        message=NOT_JUDGED,
+                        status="skipped",
+                        raw_write_count=0,
+                        canonical_write_count=0,
+                        stored_raw_count=len(raw_store.records),
+                        stored_canonical_count=len(kept),
+                    )
             # Marks it as unchecked so consolidate() knows to compare it later.
             canonical_store.pending_consolidation_ids.append(canonical_record.id)
 
