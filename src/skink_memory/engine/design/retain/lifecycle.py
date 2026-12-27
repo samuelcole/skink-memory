@@ -314,11 +314,21 @@ def _meet_what_came_since(
         if about:
             link(request)
             forgot.append(said_at(request.metadata))
-    # No model is shown what's forgotten, so its likeness has to do.
+    # What was forgotten from the list, or deleted, has no request to go by, and
+    # no model is shown it, so its likeness has to do. For the rest the request
+    # was just asked about: likeness would hide "Karla" for "Karl".
+    answered = {
+        record_id
+        for request in requests
+        if request.status == "active"
+        for record_id in request.metadata.get(same_thing.NEWS_ABOUT_META_KEY) or ()
+    }
     gone = [
         record
         for record in canonical_store.records
-        if _gone_since(canonical_store, record, typed) and not _same_message(record, late)
+        if record.id not in answered
+        and _gone_since(canonical_store, record, typed)
+        and not _same_message(record, late)
     ]
     if gone:
         likeness = runtime._likeness(fact, gone)

@@ -160,9 +160,10 @@ def test_nothing_forgotten_since_comes_back(memory: Memory, late, how: str) -> N
     assert files(memory) == before
     # In other words: no model sees what's forgotten, but they're alike.
     other = "Someone the user knows will be at Tom's."
+    # After a typed request the model is asked, and here it says no.
     late(4, "She'll be at Tom's", [other])
-    assert memory.recalled()[other] is True
-    assert other not in newest_first(memory)
+    assert memory.recalled()[other] is (how != "asked")
+    assert (other in newest_first(memory)) is (how == "asked")
 
 
 def test_a_newer_request_reaches_a_late_fact_and_no_more(memory: Memory, late, monkeypatch) -> None:

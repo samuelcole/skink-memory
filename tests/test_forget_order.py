@@ -338,15 +338,16 @@ def _knows(facts, about):
     # Nobody is named, so only the model can tell. In time it's asked only about
     # what resembles the request.
     ("The user's neighbor owns a bakery.", True, False),
-    # Other people, but too like what was forgotten, which no model is shown.
-    ('Karla owns a bakery.', True, False),
-    ('Karl-Heinz owns a bakery.', True, False),
+    # Other people, though they're much like what was forgotten.
+    ('Karla owns a bakery.', True, True),
+    ('Karl-Heinz owns a bakery.', True, True),
+    # And what that costs: the same thing in other words, if the model says no.
+    ("The user's friend runs a bakery.", True, True),
 ])
 @pytest.mark.parametrize('late', [True, False])
 async def test_what_a_request_to_forget_hides(tmp_path, said, in_time, afterwards, late):
     """A message typed before it, that arrives in time or afterwards. It's hidden
-    if it has the name in the request, if the model says that's about it, or,
-    late, if it resembles what was forgotten."""
+    if it has the name in the request, or if the model says that's about it."""
     shown = afterwards if late else in_time
     facts = {KARL: [KARL], said: [said], 'Forget Karl.': [f'{ASKED}Karl.']}
     judge = _knows(facts, {KARL, "The user's neighbor owns a bakery."})
