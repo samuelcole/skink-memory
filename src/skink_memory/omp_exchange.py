@@ -284,12 +284,17 @@ def export_bundle(storage_dir: Path, *, now: datetime | None = None) -> dict[str
         memories.append(obj)
 
     used_raw_ids = {record.raw_source_id for record in records}
-    raw_log = [
-        record.metadata.get(RAW_LOG_META_KEY) or record.model_dump(mode="json")
-        for record in raw_store.records
-        if record.id not in used_raw_ids
-        and (record.metadata.get(RAW_LOG_ORIGIN_META_KEY) or origin, record.content) not in sealed_text
-    ]
+    raw_log = []
+    for record in raw_store.records:
+        source = record.metadata.get(RAW_LOG_ORIGIN_META_KEY) or origin
+        if record.id in used_raw_ids or (source, record.content) in sealed_text:
+            continue
+        item = record.metadata.get(RAW_LOG_META_KEY) or record.model_dump(mode="json")
+        # Delete requests travel through other stores. Keep their original
+        # origin so they still match the memory after a second import.
+        if record.metadata.get("record_type") == "delete_request":
+            item = {**item, "origin": source}
+        raw_log.append(item)
 
     revisions_per_memory: dict[tuple[str, str], int] = {}
     for obj in memories:
@@ -870,13 +875,16 @@ class _Importer:
                 continue
             if not isinstance(item.get("id"), str) or not isinstance(item.get("content"), str) or item["id"] in known:
                 continue
-            if (bundle_origin, item["content"]) in self.omitted_text:
+            source = item.get("origin")
+            if not isinstance(source, str) or not source:
+                source = bundle_origin
+            if (source, item["content"]) in self.omitted_text:
                 continue
             self.raw_store.records.append(
                 RawMemoryRecord(
                     id=item["id"],
                     content=item["content"],
-                    metadata={"record_type": "delete_request", RAW_LOG_META_KEY: item, RAW_LOG_ORIGIN_META_KEY: bundle_origin},
+                    metadata={"record_type": "delete_request", RAW_LOG_META_KEY: item, RAW_LOG_ORIGIN_META_KEY: source},
                     sequence=self._next_sequence(),
                 )
             )

@@ -177,6 +177,16 @@ def test_dedup_can_attach_a_local_message_to_an_imported_fact(store, tmp_path):
     assert "Biscuit" not in json.dumps(export_bundle(copy))
 
 
+def test_raw_log_after_two_imports(store, tmp_path):
+    _memory(store).delete(MESSAGE)
+    middle, copy = tmp_path / "middle", tmp_path / "copy"
+    import_bundle(export_bundle(store), middle)
+    import_bundle(export_bundle(middle), copy)
+    assert MESSAGE in json.dumps(export_bundle(copy)["skink.raw_log"])
+    _seal(copy, DOG)
+    assert "Biscuit" not in json.dumps(export_bundle(copy))
+
+
 def test_an_older_copy_doesnt_bring_the_message_in_with_the_others(store, tmp_path):
     older = export_bundle(store)
     _seal(store, DOG)
