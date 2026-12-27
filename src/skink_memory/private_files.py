@@ -21,7 +21,9 @@ from pathlib import Path
 
 _FOR_OTHERS = 0o077
 # What agent_maps.py calls its files, and did call its temporary ones.
-_MAP_FILE = re.compile(r"[0-9a-f]{32}\.(json|tmp)")
+_MAP_FILE = re.compile(r"[0-9a-f]{32}\.(json|tmp)|\.[0-9a-f]{32}\.json\.[a-z0-9_]{8}\.tmp")
+_STORE_FILES = ("raw.json", "canonical.json", "canonical.embeddings.json", "skink-origin", "omp-idempotency.json", "writer.lock")
+_TEMP = re.compile(r"\.(.+)\.[a-z0-9_]{8}\.tmp")
 
 
 def private_dir(path: Path) -> None:
@@ -29,7 +31,13 @@ def private_dir(path: Path) -> None:
     # On Windows, Python would turn 0o700 into an access list that names its owner
     # but not the person. What's saved there as an administrator can belong to all
     # administrators, and the person couldn't read it afterwards.
-    path.mkdir(mode=0o777 if os.name == "nt" else 0o700, parents=True, exist_ok=True)
+    try:
+        path.mkdir(mode=0o777 if os.name == "nt" else 0o700, parents=True)
+    except FileExistsError:
+        if not path.is_dir():
+            raise
+    else:
+        _tighten(path, directory=True)
 
 
 def write_private(path: Path, data: str | bytes) -> None:
@@ -39,6 +47,7 @@ def write_private(path: Path, data: str | bytes) -> None:
     file, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
         with os.fdopen(file, "wb") as handle:
+            tighten_file(Path(temporary))
             handle.write(data.encode("utf-8") if isinstance(data, str) else data)
         os.replace(temporary, path)
     except BaseException:
@@ -49,8 +58,8 @@ def write_private(path: Path, data: str | bytes) -> None:
 def append_private(path: Path, text: str) -> None:
     private_dir(path.parent)
     path = path.resolve()  # through a link, the words end up there
-    _tighten(path)
     with open(path, "a", encoding="utf-8", opener=lambda name, flags: os.open(name, flags, 0o600)) as handle:
+        tighten_file(path)
         handle.write(text)
 
 
@@ -62,38 +71,73 @@ def open_storage(storage: Path) -> None:
     if os.name == "nt":
         return
     storage = storage.resolve()  # a link to it is as good as its name
-    ours, maps = [storage], False
-    for name in ("raw.json", "canonical.json", "canonical.embeddings.json", "skink-origin", "omp-idempotency.json", "writer.lock"):
-        ours.append(storage / name)
+    folders = [storage]
+    files = [storage / name for name in _STORE_FILES]
+    maps = False
     for folder in (storage / "agent-maps", storage / "site-tools"):
         try:
             if folder.is_dir() and not folder.is_symlink():
-                found = [path for path in folder.iterdir() if _MAP_FILE.fullmatch(path.name)]
-                maps = maps or bool(found)
-                ours += [folder, *found]
+                found = [p for p in folder.iterdir() if _MAP_FILE.fullmatch(p.name) and _regular(p)]
+                if found:
+                    maps = True
+                    folders.append(folder)
+                    files.extend(found)
         except OSError as error:
             _refused(folder, error)
     if not maps and not _holds_memories(storage):
         return
-    for path in ours:
-        _tighten(path)
+    for folder in folders:
+        _tighten(folder, directory=True)
+    try:
+        for path in storage.iterdir():
+            match = _TEMP.fullmatch(path.name)
+            if match and match[1] in _STORE_FILES:
+                files.append(path)
+    except OSError as error:
+        _refused(storage, error)
+    for path in files:
+        tighten_file(path)
+
+
+def _regular(path: Path) -> bool:
+    try:
+        return stat.S_ISREG(path.lstat().st_mode)
+    except OSError:
+        return False
 
 
 def _holds_memories(storage: Path) -> bool:
     """By names that nothing else is likely to use. `raw.json` alone could be
     anyone's, and an export leaves a lock and an origin in any folder it's given."""
-    return (
-        all(os.path.lexists(storage / name) for name in ("raw.json", "canonical.json"))
-        or os.path.lexists(storage / "canonical.embeddings.json")
-        or os.path.lexists(storage / "omp-idempotency.json")
-    )
+    if any(_regular(storage / name) for name in ("canonical.embeddings.json", "omp-idempotency.json")):
+        return True
+    stores = [storage / name for name in ("raw.json", "canonical.json") if _regular(storage / name)]
+    if len(stores) != 1:
+        return bool(stores)
+    # A first retain may write just the raw record. Check the format rather
+    # than taking over an unrelated folder on the strength of one generic name.
+    from .engine.design.storage_type.store_state import CanonicalMemoryStoreState, RawMemoryStoreState
+
+    path = stores[0]
+    model = RawMemoryStoreState if path.name == "raw.json" else CanonicalMemoryStoreState
+    try:
+        return bool(model.model_validate_json(path.read_bytes()).records)
+    except (OSError, ValueError):
+        return False
 
 
-def _tighten(path: Path) -> None:
+def tighten_file(path: Path) -> None:
+    _tighten(path, directory=False)
+
+
+def _tighten(path: Path, *, directory: bool) -> None:
+    if os.name == "nt":
+        return
     try:
         found = path.lstat()
         # A link's own permissions mean nothing, and what it leads to isn't here.
-        if not stat.S_ISLNK(found.st_mode) and found.st_mode & _FOR_OTHERS:
+        expected = stat.S_ISDIR if directory else stat.S_ISREG
+        if expected(found.st_mode) and found.st_mode & _FOR_OTHERS:
             path.chmod(stat.S_IMODE(found.st_mode) & ~_FOR_OTHERS)
             if path.lstat().st_mode & _FOR_OTHERS:
                 raise OSError("this disk doesn't keep permissions")

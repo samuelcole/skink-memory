@@ -6,7 +6,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from skink_memory.private_files import private_dir
+from skink_memory.private_files import private_dir, tighten_file
 
 from .canonical_projection import CanonicalMemoryRecord
 from .raw_records import RawMemoryRecord
@@ -113,6 +113,7 @@ def save_store(
             delete=False,
         ) as handle:
             temporary_path = handle.name
+            tighten_file(Path(temporary_path))
             json.dump(state.model_dump(), handle, indent=2)
             handle.flush()
             os.fsync(handle.fileno())

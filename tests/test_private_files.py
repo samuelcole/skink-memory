@@ -159,6 +159,69 @@ def test_a_disk_that_ignores_permissions_is_named(tmp_path, monkeypatch, capsys)
     assert "canonical.embeddings.json" in capsys.readouterr().err
 
 
+def test_creation_modes_ignored_by_the_disk_are_reported(tmp_path, monkeypatch, capsys):
+    from skink_memory.private_files import write_private
+
+    # Simulate a filesystem that always reports access for others.
+    original = Path.lstat
+    def public(path):
+        info = original(path)
+        return os.stat_result((info.st_mode | 0o044, *info[1:]))
+
+    monkeypatch.setattr(Path, "lstat", public)
+    write_private(tmp_path / "new" / "backup.json", "{}")
+    warnings = capsys.readouterr().err
+    assert "new:" in warnings and ".backup.json." in warnings
+
+
+@pytest.mark.parametrize("name", ["raw.json", "canonical.json"])
+def test_a_single_store_file_is_recognized_by_its_records(tmp_path, name):
+    from skink_memory.private_files import open_storage
+
+    storage = tmp_path / "store"
+    _fill(storage)
+    single = tmp_path / "single"
+    single.mkdir()
+    (single / name).write_bytes((storage / name).read_bytes())
+    open_storage(single)
+    assert _open_to_others(single) == []
+
+
+def test_restored_write_temporaries_are_private(tmp_path):
+    from skink_memory.private_files import open_storage
+
+    storage = tmp_path / "store"
+    storage.mkdir()
+    (storage / "canonical.embeddings.json").write_text("{}")
+    for name in ("raw.json", "canonical.json", "canonical.embeddings.json", "omp-idempotency.json"):
+        (storage / f".{name}.ab_cd123.tmp").write_text(FACT)
+    open_storage(storage)
+    assert _open_to_others(storage) == []
+
+
+def test_directories_named_like_store_files_are_not_stores(tmp_path):
+    from skink_memory.private_files import open_storage
+
+    folder = tmp_path / "shared"
+    marker = folder / "canonical.embeddings.json"
+    marker.mkdir(parents=True)
+    open_storage(folder)
+    assert _mode(folder) == _mode(marker) == 0o755
+
+
+def test_windows_append_skips_posix_modes(tmp_path, monkeypatch, capsys):
+    from unittest.mock import Mock
+    from skink_memory import private_files
+
+    target = tmp_path / "skink-import.txt"
+    target.write_text("old")
+    platform = Mock(wraps=os)
+    platform.name = "nt"
+    monkeypatch.setattr(private_files, "os", platform)
+    private_files.append_private(target, "new")
+    assert _mode(target) == 0o644 and not capsys.readouterr().err
+
+
 def test_tightening_never_follows_a_link_out_of_the_store(tmp_path):
     storage, elsewhere = tmp_path / "store", tmp_path / "elsewhere.json"
     _fill(storage)
