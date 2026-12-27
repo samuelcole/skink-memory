@@ -187,6 +187,18 @@ def test_a_single_store_file_is_recognized_by_its_records(tmp_path, name):
     assert _open_to_others(single) == []
 
 
+def test_a_legacy_raw_array_is_a_store(tmp_path):
+    from skink_memory.private_files import open_storage
+
+    folder = tmp_path / "legacy"
+    folder.mkdir()
+    raw = folder / "raw.json"
+    history = '[{"id":"raw-1","content":"Existing fact","sequence":1}]'
+    raw.write_text(history)
+    open_storage(folder)
+    assert _open_to_others(folder) == [] and raw.read_text() == history
+
+
 def test_restored_write_temporaries_are_private(tmp_path):
     from skink_memory.private_files import open_storage
 

@@ -12,6 +12,7 @@ administrators and the system.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import stat
@@ -121,8 +122,11 @@ def _holds_memories(storage: Path) -> bool:
     path = stores[0]
     model = RawMemoryStoreState if path.name == "raw.json" else CanonicalMemoryStoreState
     try:
-        return bool(model.model_validate_json(path.read_bytes()).records)
-    except (OSError, ValueError):
+        data = json.loads(path.read_bytes())
+        if model is RawMemoryStoreState and isinstance(data, list):
+            data = {"records": data}  # early stores were bare arrays
+        return bool(model.model_validate(data).records)
+    except (OSError, ValueError, RecursionError):
         return False
 
 
