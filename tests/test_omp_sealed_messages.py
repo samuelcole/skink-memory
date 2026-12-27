@@ -151,6 +151,32 @@ def test_the_raw_log_leaves_out_a_repeat_of_the_sealed_words(store, monkeypatch,
     assert "Biscuit" not in json.dumps(export_bundle(store))
 
 
+def test_a_later_copy_identifies_the_source_of_an_existing_sibling(store, tmp_path):
+    older = export_bundle(store)
+    copy = tmp_path / "copy"
+    sibling = _export(store)[DIET]
+    import_bundle({**older, "memories": [sibling]}, copy)
+    _seal(store, DOG)
+    import_bundle({**export_bundle(store), "memories": []}, copy)
+    import_bundle(older, copy)
+    assert "Biscuit" not in json.dumps(export_bundle(copy))
+    found = OmpRuntime(copy, _memory(copy)).lookup({"identifier": sibling["identifier"], "origin": older["origin"]})
+    assert DIET in json.dumps(found) and "Biscuit" not in json.dumps(found)
+
+
+def test_dedup_can_attach_a_local_message_to_an_imported_fact(store, tmp_path):
+    copy = tmp_path / "copy"
+    dog = _export(store)[DOG]
+    dog.pop("skink.milamem")
+    import_bundle({**export_bundle(store), "memories": [dog]}, copy)
+    memory = build_memory_system("milamem", storage_dir=copy, llm="client", embedding="st:all-MiniLM-L6-v2")
+    memory.retain(content=MESSAGE, metadata={PROVENANCE_META_KEY: USER_TURN})
+    assert set(_export(copy)) == {DOG, DIET}
+    _seal(copy, DOG)
+    assert _export(copy)[DIET]["skink.milamem"]["source_left_out"] == "sealed"
+    assert "Biscuit" not in json.dumps(export_bundle(copy))
+
+
 def test_an_older_copy_doesnt_bring_the_message_in_with_the_others(store, tmp_path):
     older = export_bundle(store)
     _seal(store, DOG)

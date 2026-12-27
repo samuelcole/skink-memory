@@ -228,7 +228,11 @@ def sealed_messages(raw_store, canonical_store, local_origin: str) -> set[tuple[
         if not _sealed(record, local_origin, tombstones):
             continue
         raw = raw_by_id.get(record.raw_source_id)
-        texts = _said_in({"metadata": record.metadata}, {"content": raw.content} if raw is not None else None)
+        # A local judge can attach a new message to a matching imported fact.
+        # That message has local siblings even though the fact is foreign.
+        derived = _said_in({"metadata": record.metadata}, None)
+        found |= {(local_origin, text) for text in derived}
+        texts = derived | ({raw.content} if raw is not None else set())
         texts |= _messages((record.metadata.get(OMP_META_KEY) or {}).get("object") or {})
         found |= {(_identity(record, local_origin)[0], text) for text in (record.content, *texts)}
     return found
@@ -834,11 +838,13 @@ class _Importer:
     def leave_out_sealed_messages(self) -> None:
         """An older copy can still hold the message of a memory it's too late
         to import. It doesn't come in with the others from that message."""
-        created_ids = {record.id for record in self.created}
+        if not self.omitted_text:
+            return
+        # An unchanged sibling may have arrived before the tombstone.
         for index, record in enumerate(self.canonical_store.records):
-            if record.id not in created_ids:
+            imported = record.metadata.get(OMP_META_KEY)
+            if imported is None:
                 continue
-            imported = record.metadata[OMP_META_KEY]
             obj = without_sealed_message(imported["object"], imported["origin"], self.omitted_text)
             if obj is not imported["object"]:
                 imported = {**imported, "object": obj}
