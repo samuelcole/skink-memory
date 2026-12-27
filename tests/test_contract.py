@@ -122,7 +122,7 @@ async def test_retain_then_recall_roundtrips_content_and_provenance(tmp_path, ba
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_retain_content_limits(tmp_path, backend):
     async with mcp_client(backend=backend, storage=tmp_path) as session:
-        too_long = await session.call_tool("retain", {"content": "PIN: 9031" + "x" * 4000})
+        too_long = await session.call_tool("retain", {"content": "PIN: 9031" + "x" * 3992})
         assert too_long.isError
         assert "9031" not in too_long.model_dump_json()
         assert too_long.content[0].text == "Invalid tool arguments."
@@ -144,7 +144,7 @@ async def test_retain_content_limits(tmp_path, backend):
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_recall_query_and_top_k_limits(tmp_path, backend):
     async with mcp_client(backend=backend, storage=tmp_path) as session:
-        too_long_query = await session.call_tool("recall", {"query": "PIN: 9031" + "x" * 1000})
+        too_long_query = await session.call_tool("recall", {"query": "PIN: 9031" + "x" * 992})
         assert too_long_query.isError
         assert "9031" not in too_long_query.model_dump_json()
         assert too_long_query.content[0].text == "Invalid tool arguments."
