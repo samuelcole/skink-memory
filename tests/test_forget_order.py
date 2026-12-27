@@ -183,18 +183,34 @@ async def test_the_newest_request_to_forget_counts(tmp_path, late):
         assert await _listed(session) == [KARL]
 
 
-async def test_a_message_that_also_said_something_forgotten_can_repeat_the_rest(tmp_path):
-    """The model can write fewer facts the second time. Which of them the
-    message was about can't be told from how many there are."""
+@pytest.mark.parametrize('again', [[JULIE], [CELLO]])
+async def test_a_message_that_also_said_something_forgotten_can_repeat_the_rest(tmp_path, again):
+    """The model can write fewer facts the second time, also only the one
+    that has been forgotten since."""
     both = f'{JULIE} {CELLO}'
     facts = {both: [JULIE, CELLO], 'Forget Julie.': [f'{ASKED}Julie.']}
     async with mcp_client(backend='milamem', storage=tmp_path, llm='client', sampling_callback=_asks(facts, [])) as session:
         await session.call_tool('retain', {'content': both}, meta=_ago(6))
         await session.call_tool('retain', {'content': 'Forget Julie.'}, meta=_ago(5))
         await _forget(session, CELLO)
-        facts[both] = [JULIE]
+        facts[both] = again
         await session.call_tool('retain', {'content': both}, meta=_ago(3))
         assert await _listed(session) == [JULIE]
+
+
+async def test_a_mark_whose_time_cannot_be_used_stops_nothing_else(tmp_path):
+    fact = 'Karl lives in Leith.'
+    async with mcp_client(backend='milamem', storage=tmp_path / 'a') as session:
+        await session.call_tool('retain', {'content': fact}, meta=_ago(9))
+        await _forget(session, fact)
+    bundle = export_bundle(tmp_path / 'a')
+    [memory] = bundle['memories']
+    memory['skink.forgotten'] = {'at': '0001-01-01T00:00:00+01:00'}
+    import_bundle(bundle, tmp_path / 'b')
+    async with mcp_client(backend='milamem', storage=tmp_path / 'b') as session:
+        for said in (CELLO, fact):
+            assert not (await session.call_tool('retain', {'content': said}, meta=_ago(0))).isError
+        assert await _listed(session) == [CELLO]
 
 
 async def test_a_request_still_forgets_every_copy_of_what_it_states(tmp_path):

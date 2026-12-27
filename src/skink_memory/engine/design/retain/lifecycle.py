@@ -359,19 +359,33 @@ class RetainLifecycle:
         memories = facts or [content]
         if typed_by_user(metadata):
             canonical_store = runtime._load_canonical_store()
-            held = [
+            said = said_at(metadata)
+            marked = [
                 record
                 for record in canonical_store.records
-                if record.status == "active"
-                and forgotten.is_marked(record)
-                and not _said_since_forgotten(canonical_store, record, said_at(metadata))
+                if record.status == "active" and forgotten.is_marked(record)
+            ]
+            held = [
+                record
+                for record in marked
+                if any(runtime._is_duplicate(words, [record]) for words in (content, *memories))
+                and not _said_since_forgotten(canonical_store, record, said)
             ]
             # Only if that's all it says. A message that says more is saved, and
-            # so is one that asks to forget something.
+            # so is one that asks to forget something, or that said more before:
+            # that can be remembered again.
             asks = any(memory.startswith(ASKED_TO_FORGET) for memory in memories)
-            if not asks and (
-                runtime._is_duplicate(content, held)
-                or all(runtime._is_duplicate(memory, held) for memory in memories)
+            if (
+                not asks
+                and (
+                    runtime._is_duplicate(content, held)
+                    or all(runtime._is_duplicate(memory, held) for memory in memories)
+                )
+                and not any(
+                    (record.metadata.get(DERIVED_FROM_META_KEY) or {}).get("content") == content
+                    and _said_since_forgotten(canonical_store, record, said)
+                    for record in marked
+                )
             ):
                 return RetainOutcome(
                     message=TOO_LATE,
@@ -531,7 +545,6 @@ class RetainLifecycle:
                 record.id
                 for record in canonical_store.records
                 if forgotten.is_marked(record)
-                and _said_since_forgotten(canonical_store, record, said_at(raw_record.metadata))
                 and (
                     any(runtime._is_duplicate(memory, [record]) for memory in memories)
                     # The same message, which the model may write up differently.
@@ -539,6 +552,7 @@ class RetainLifecycle:
                     and content != CUT
                     and (record.metadata.get(DERIVED_FROM_META_KEY) or {}).get("content") == content
                 )
+                and _said_since_forgotten(canonical_store, record, said_at(raw_record.metadata))
             ]
             said_again = bool(forgotten.clear(canonical_store, again)) or said_again
             for position, record in enumerate(canonical_store.records):
