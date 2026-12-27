@@ -52,6 +52,7 @@ from skink_memory.engine.forgotten import FORGOTTEN_META_KEY, is_marked
 from skink_memory.agent_maps import AgentMapStore, SiteToolStore
 from skink_memory.backends import DEFAULT_EMBEDDING, build_memory_system
 from skink_memory.omp_maps import export_maps, import_envelope, import_maps, is_map_object
+from skink_memory.private_files import write_private
 from skink_memory.provenance import PROVENANCE_META_KEY, import_provenance
 
 PROTOCOL_VERSION = "0.6.1"
@@ -84,9 +85,8 @@ def store_origin(storage_dir: Path) -> str:
     path = storage_dir / ORIGIN_FILE
     if path.exists():
         return path.read_text(encoding="utf-8").strip()
-    storage_dir.mkdir(parents=True, exist_ok=True)
     origin = f"skink:{uuid.uuid4()}"
-    path.write_text(origin + "\n", encoding="utf-8")
+    write_private(path, origin + "\n")
     return origin
 
 
@@ -360,15 +360,14 @@ def _local_state(record: CanonicalMemoryRecord, identities: dict[str, tuple[str,
 def write_bundle_dir(export: dict[str, Any], directory: Path) -> None:
     """Writes an inline export as a bundle directory: `manifest.json` plus
     one JSON Lines file each for tombstones and memories."""
-    directory.mkdir(parents=True, exist_ok=True)
     manifest = {k: v for k, v in export.items() if k not in ("tombstones", "memories")}
     files = []
     for kind in ("tombstones", "memories"):
         data = "".join(json.dumps(record, ensure_ascii=False) + "\n" for record in export.get(kind, [])).encode()
-        (directory / f"{kind}.jsonl").write_bytes(data)
+        write_private(directory / f"{kind}.jsonl", data)
         files.append({"path": f"{kind}.jsonl", "kind": kind, "count": len(export.get(kind, [])), "checksum": _sha256(data)})
     manifest["files"] = files
-    (directory / "manifest.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    write_private(directory / "manifest.json", json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")
 
 
 def read_bundle(path: Path) -> dict[str, Any]:

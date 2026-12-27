@@ -240,6 +240,27 @@ def test_commands_check_before_locking(store, tmp_path, command, parent, capsys)
     assert refused.value.code == 3 and "raw.json" in capsys.readouterr().err
 
 
+@pytest.mark.skipif(os.name == "nt" or getattr(os, "geteuid", lambda: 1)() == 0, reason="needs permissions that bind")
+@pytest.mark.parametrize("name", FILES)
+def test_refusal_tightens_permissions_without_rewriting(store, name):
+    store.chmod(0o755)
+    before = _bytes(store)
+    files = [store / file for file in FILES]
+    original = [(p.stat().st_ino, p.stat().st_mtime_ns) for p in files]
+    for path in files:
+        path.chmod(0o004 if path.name == name else 0o644)
+    try:
+        with pytest.raises(SystemExit) as refused:
+            cli.main(["export", "--storage", str(store)])
+        assert refused.value.code == 3
+        assert all(not p.stat().st_mode & 0o077 for p in [store, *files])
+    finally:
+        (store / name).chmod(0o600)
+    assert _bytes(store) == before
+    assert [(p.stat().st_ino, p.stat().st_mtime_ns) for p in files] == original
+    assert set(store.iterdir()) == set(files)
+
+
 def test_the_commands_say_so(store, tmp_path):
     (store / "canonical.json").write_text("{")
     before = _bytes(store)

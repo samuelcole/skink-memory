@@ -39,4 +39,6 @@ No tool erases one memory. The words of marked, replaced, deleted and sealed mem
 
 None of this reaches copies you've already made. An older export, a backup or another program's import keeps what it had. A new export **includes the words of marked, replaced and deleted memories**, and sometimes of sealed ones, as above. A model that has already been shown a memory has seen it.
 
+On macOS and Linux, the server sets owner-only permissions on stores it recognizes and exports it writes with `--out` or `--bundle`. This depends on the disk honoring Unix permissions and doesn't remove separate access lists. A copy you make yourself has whatever permissions you give it.
+
 [CONTRACT.md](../CONTRACT.md) has the exact rules.

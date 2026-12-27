@@ -29,6 +29,7 @@ from typing import Any
 from skink_memory.engine.heams_api.api import BaseMemorySystem
 
 from skink_memory import omp_exchange as exchange
+from skink_memory.private_files import write_private
 from skink_memory.provenance import PROVENANCE_META_KEY
 
 REQUEST_FIELDS = (
@@ -235,8 +236,7 @@ class OmpRuntime:
         now = time.time()
         kept = {k: v for k, v in kept.items() if now - v["at"] < IDEMPOTENCY_SECONDS}
         kept[key] = {"at": now, "response": response}
-        self.storage_dir.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(kept), encoding="utf-8")
+        write_private(path, json.dumps(kept))
         return response
 
 
