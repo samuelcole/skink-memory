@@ -61,6 +61,7 @@ PROTOCOL_VERSION = "0.6.1"
 OMP_META_KEY = "skink/omp"
 RAW_LOG_META_KEY = "skink/omp_raw"
 RAW_LOG_ORIGIN_META_KEY = "skink/omp_raw_origin"
+RAW_LOG_SEALED_META_KEY = "skink/omp_raw_sealed"
 REVISION_META_KEY = "skink/omp_revision"
 FIELDS_META_KEY = "skink/omp_fields"
 TOMBSTONES_META_KEY = "skink/omp_tombstones"
@@ -287,7 +288,7 @@ def export_bundle(storage_dir: Path, *, now: datetime | None = None) -> dict[str
     raw_log = []
     for record in raw_store.records:
         source = record.metadata.get(RAW_LOG_ORIGIN_META_KEY) or origin
-        if record.id in used_raw_ids or (source, record.content) in sealed_text:
+        if record.id in used_raw_ids or record.metadata.get(RAW_LOG_SEALED_META_KEY) or (source, record.content) in sealed_text:
             continue
         item = record.metadata.get(RAW_LOG_META_KEY) or record.model_dump(mode="json")
         # Delete requests travel through other stores. Keep their original
@@ -703,6 +704,12 @@ class _Importer:
             self.omitted_text |= {(origin, text) for text in (obj["body"], *_messages(obj))}
             return {**entry, "outcome": "omitted", "reason": "forgotten at its origin"}
         if rev in held_revs:
+            # A corrected copy can withdraw the source without changing the
+            # revision. Only the previously imported envelope knows its words.
+            previous = held_revs[rev].metadata.get(OMP_META_KEY)
+            engine = obj.get(ENGINE_KEY)
+            if previous and isinstance(engine, dict) and engine.get("source_left_out") == "sealed":
+                self.omitted_text |= {(origin, text) for text in _messages(previous["object"])}
             return {**entry, "outcome": "unchanged", "local_id": held_revs[rev].id}
         if origin == self.local_origin and not self.restoring_into_empty_store:
             return {**entry, "outcome": "rejected", "reason": "claims to come from this store, which never made it"}
@@ -845,6 +852,14 @@ class _Importer:
         to import. It doesn't come in with the others from that message."""
         if not self.omitted_text:
             return
+        # A matching delete request may also have arrived earlier. Leave it
+        # on disk, but don't forward it again, even on a later export.
+        for index, raw in enumerate(self.raw_store.records):
+            source = raw.metadata.get(RAW_LOG_ORIGIN_META_KEY)
+            if RAW_LOG_META_KEY in raw.metadata and (source, raw.content) in self.omitted_text:
+                self.raw_store.records[index] = raw.model_copy(
+                    update={"metadata": {**raw.metadata, RAW_LOG_SEALED_META_KEY: True}}
+                )
         # An unchanged sibling may have arrived before the tombstone.
         for index, record in enumerate(self.canonical_store.records):
             imported = record.metadata.get(OMP_META_KEY)

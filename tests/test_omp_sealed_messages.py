@@ -151,14 +151,20 @@ def test_the_raw_log_leaves_out_a_repeat_of_the_sealed_words(store, monkeypatch,
     assert "Biscuit" not in json.dumps(export_bundle(store))
 
 
-def test_a_later_copy_identifies_the_source_of_an_existing_sibling(store, tmp_path):
+@pytest.mark.parametrize("later", ["older", "corrected", "older_with_log"])
+def test_a_later_copy_identifies_the_source_of_an_existing_sibling(store, tmp_path, later):
+    if later == "older_with_log":
+        _memory(store).delete(MESSAGE)
     older = export_bundle(store)
     copy = tmp_path / "copy"
     sibling = _export(store)[DIET]
     import_bundle({**older, "memories": [sibling]}, copy)
     _seal(store, DOG)
-    import_bundle({**export_bundle(store), "memories": []}, copy)
-    import_bundle(older, copy)
+    if later == "corrected":
+        import_bundle(export_bundle(store), copy)
+    else:
+        import_bundle({**export_bundle(store), "memories": []}, copy)
+        import_bundle(older, copy)
     assert "Biscuit" not in json.dumps(export_bundle(copy))
     found = OmpRuntime(copy, _memory(copy)).lookup({"identifier": sibling["identifier"], "origin": older["origin"]})
     assert DIET in json.dumps(found) and "Biscuit" not in json.dumps(found)
