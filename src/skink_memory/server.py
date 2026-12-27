@@ -76,6 +76,7 @@ TOOLS = [
     types.Tool(
         name="retain",
         description="Save a memory, carrying the caller's provenance.",
+        _meta={TURN_META_KEY: True},  # a client can only count on IDs if they're known
         inputSchema={
             "type": "object",
             "properties": {

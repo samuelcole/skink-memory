@@ -96,6 +96,13 @@ async def test_the_same_message_is_saved_once(tmp_path, judge):
     assert judge["asked"] == ["I like birch."], "nobody has to judge it again"
 
 
+async def test_the_service_says_that_it_knows_ids(tmp_path):
+    async with create_connected_server_and_client_session(Service(tmp_path).server) as client:
+        listed = {tool.name: tool.meta for tool in (await client.list_tools()).tools}
+    assert listed.pop("retain") == {"skink/turn_id": True}
+    assert not any(listed.values())
+
+
 async def test_words_said_twice_are_two_messages(tmp_path, judge):
     service = Service(tmp_path)
     for turn in (ONE, TWO, None, None):
