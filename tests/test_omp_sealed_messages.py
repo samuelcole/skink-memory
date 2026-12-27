@@ -170,12 +170,15 @@ def test_a_later_copy_identifies_the_source_of_an_existing_sibling(store, tmp_pa
     assert DIET in json.dumps(found) and "Biscuit" not in json.dumps(found)
 
 
-@pytest.mark.parametrize("transfer", [False, True])
-def test_dedup_can_attach_a_local_message_to_an_imported_fact(store, tmp_path, transfer):
+@pytest.mark.parametrize("transfer", [None, "fresh", "existing", "twice", "split", "null"])
+def test_dedup_can_attach_a_local_message_to_an_imported_fact(store, tmp_path, transfer, monkeypatch):
     copy = tmp_path / "copy"
     dog = _export(store)[DOG]
     dog.pop("skink.milamem")
-    import_bundle({**export_bundle(store), "memories": [dog]}, copy)
+    if transfer == "null":
+        dog["skink.milamem"] = None
+    original = {**export_bundle(store), "memories": [dog]}
+    import_bundle(original, copy)
     memory = build_memory_system("milamem", storage_dir=copy, llm="client", embedding="st:all-MiniLM-L6-v2")
     memory.retain(content=MESSAGE, metadata={PROVENANCE_META_KEY: USER_TURN})
     before = _export(copy)
@@ -186,7 +189,17 @@ def test_dedup_can_attach_a_local_message_to_an_imported_fact(store, tmp_path, t
             "origin": older["origin"], "raw_id": before[DIET]["skink.milamem"]["raw"]["id"]
         }
         copy = tmp_path / "next"
+        if transfer == "existing":
+            import_bundle(original, copy)
         import_bundle(older, copy)
+        if transfer == "twice":
+            message = "I play chess and my dog is called Biscuit."
+            monkeypatch.setitem(FACTS, message, [CHESS, DOG])
+            memory = build_memory_system("milamem", storage_dir=copy, llm="client", embedding="st:all-MiniLM-L6-v2")
+            memory.retain(content=message, metadata={PROVENANCE_META_KEY: USER_TURN})
+            assert set(_export(copy)) == {DOG, DIET, CHESS}
+            import_bundle(export_bundle(copy), tmp_path / "third")
+            copy = tmp_path / "third"
     _seal(copy, DOG)
     assert _export(copy)[DIET]["skink.milamem"]["source_left_out"] == "sealed"
     assert "Biscuit" not in json.dumps(export_bundle(copy))
@@ -198,7 +211,11 @@ def test_dedup_can_attach_a_local_message_to_an_imported_fact(store, tmp_path, t
             assert DIET in json.dumps(result) and "Biscuit" not in json.dumps(result)
         restored = tmp_path / "restored"
         import_bundle({**export_bundle(copy), "memories": []}, restored)
-        import_bundle(older, restored)
+        if transfer == "split":
+            for body in (DOG, DIET):
+                import_bundle({**older, "memories": [before[body]]}, restored)
+        else:
+            import_bundle(older, restored)
         assert DIET in _export(restored)
         assert "Biscuit" not in json.dumps(export_bundle(restored))
 

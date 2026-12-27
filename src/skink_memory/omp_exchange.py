@@ -227,6 +227,12 @@ def _shared_source(obj: dict[str, Any]) -> tuple[str, str] | None:
     return None
 
 
+def _with_shared_source(obj: dict[str, Any], ref: tuple[str, str]) -> dict[str, Any]:
+    held = obj.get(ENGINE_KEY)
+    link = {"origin": ref[0], "raw_id": ref[1]}
+    return {**obj, ENGINE_KEY: {**(held if isinstance(held, dict) else {}), "shared_source": link}}
+
+
 def _shared_messages(records, refs: set[tuple[str, str]]) -> set[tuple[str, str]]:
     """Resolve links only against imported envelopes, never local records."""
     found = set()
@@ -252,6 +258,8 @@ def sealed_messages(raw_store, canonical_store, local_origin: str) -> set[tuple[
     found = set()
     refs = set()
     for record in canonical_store.records:
+        imported = record.metadata.get(OMP_META_KEY) or {}
+        refs.update(tuple(ref) for ref in imported.get("omitted_sources", []))
         if not _sealed(record, local_origin, tombstones):
             continue
         raw = raw_by_id.get(record.raw_source_id)
@@ -260,7 +268,7 @@ def sealed_messages(raw_store, canonical_store, local_origin: str) -> set[tuple[
         derived = _said_in({"metadata": record.metadata}, None)
         found |= {(local_origin, text) for text in derived}
         texts = derived | ({raw.content} if raw is not None else set())
-        obj = (record.metadata.get(OMP_META_KEY) or {}).get("object") or {}
+        obj = imported.get("object") or {}
         texts |= _messages(obj)
         if ref := _shared_source(obj):
             refs.add(ref)
@@ -313,10 +321,7 @@ def export_bundle(storage_dir: Path, *, now: datetime | None = None) -> dict[str
         if OMP_META_KEY in record.metadata:
             for text in _said_in({"metadata": record.metadata}, None):
                 if text in local_sources:
-                    held = obj.get(ENGINE_KEY, {})
-                    if isinstance(held, dict):
-                        ref = {"origin": origin, "raw_id": local_sources[text]}
-                        obj[ENGINE_KEY] = {**held, "shared_source": ref}
+                    obj = _with_shared_source(obj, (origin, local_sources[text]))
         if identities[record.id] in parents_by_rev:
             obj["ancestors"] = _ancestors(identities[record.id], parents_by_rev)
         memories.append(without_sealed_message(obj, identities[record.id][0], sealed_text))
@@ -744,20 +749,37 @@ class _Importer:
         rev = obj.get("rev") or mint_rev(obj["identifier"], _parents(obj), obj["body"])
         entry["rev"] = rev
         held = [(i, r) for i, r in self._records(key) if not _is_placeholder(r)]
-        held_revs = {_identity(r, self.local_origin)[2]: r for _, r in held}
+        held_revs = {_identity(r, self.local_origin)[2]: (i, r) for i, r in held}
         if _covers(self._tombstones(key), rev):
             self.omitted_text |= {(origin, text) for text in (obj["body"], *_messages(obj))}
             if ref := _shared_source(obj):
                 self.omitted_sources.add(ref)
+                # A linked sibling can arrive in a later bundle. Keep only
+                # the link on the imported tombstone holder, never the body.
+                for index, holder in self._records(key):
+                    imported = holder.metadata.get(OMP_META_KEY)
+                    if imported and _covers(_tombstones_of(holder), rev):
+                        refs = {tuple(item) for item in imported.get("omitted_sources", [])}
+                        imported = {**imported, "omitted_sources": sorted(refs | {ref})}
+                        self.canonical_store.records[index] = holder.model_copy(
+                            update={"metadata": {**holder.metadata, OMP_META_KEY: imported}}
+                        )
+                        break
             return {**entry, "outcome": "omitted", "reason": "forgotten at its origin"}
         if rev in held_revs:
             # A corrected copy can withdraw the source without changing the
             # revision. Only the previously imported envelope knows its words.
-            previous = held_revs[rev].metadata.get(OMP_META_KEY)
+            index, record = held_revs[rev]
+            previous = record.metadata.get(OMP_META_KEY)
             engine = obj.get(ENGINE_KEY)
             if previous and isinstance(engine, dict) and engine.get("source_left_out") == "sealed":
                 self.omitted_text |= {(origin, text) for text in _messages(previous["object"])}
-            return {**entry, "outcome": "unchanged", "local_id": held_revs[rev].id}
+            if previous and (ref := _shared_source(obj)):
+                previous = {**previous, "object": _with_shared_source(previous["object"], ref)}
+                self.canonical_store.records[index] = record.model_copy(
+                    update={"metadata": {**record.metadata, OMP_META_KEY: previous}}
+                )
+            return {**entry, "outcome": "unchanged", "local_id": record.id}
         if origin == self.local_origin and not self.restoring_into_empty_store:
             return {**entry, "outcome": "rejected", "reason": "claims to come from this store, which never made it"}
         reason = _unsupported(obj)
