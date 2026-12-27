@@ -51,6 +51,13 @@ class Memory:
             self.day += 1
             provenance = {"source": source, "at": f"2026-11-{self.day:02d}T00:00:00Z"}
             self.engine.retain(content, metadata={"skink/provenance": provenance})
+            # Marked right after it was typed, not on the day this test runs.
+            store = self.engine._load_canonical_store()
+            for record in store.records:
+                mark = record.metadata.get(FORGOTTEN_META_KEY)
+                if mark and not mark["at"].startswith("2026-11-"):
+                    mark["at"] = f"2026-11-{self.day:02d}T00:00:01Z"
+            self.engine._save_canonical_store(store)
 
     def recalled(self) -> dict[str, bool]:
         """Each memory recall gives, and whether it's marked."""

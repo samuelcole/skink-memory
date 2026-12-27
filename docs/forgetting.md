@@ -23,7 +23,7 @@ There are two ways to mark one:
 
 **A typed request leaves the name behind.** It's saved as a memory of its own, "The user asked to forget Biscuit.", and that one isn't marked. `recall` can return it, so a program that leaves out only marked memories still passes the name to its model. `memory_list` leaves it out.
 
-`memory_restore` takes the mark off, if your program kept the memory's `id`: `memory_list` won't give it to you again. So does typing the memory again in the same words. The mark covers one memory: another that says the same thing in other words isn't affected.
+`memory_restore` takes the mark off, if your program kept the memory's `id`: `memory_list` won't give it to you again. So does typing the memory again in the same words, in a message typed after it was forgotten. If the order can't be told, it stays forgotten. The mark covers one memory: another that says the same thing in other words isn't affected.
 
 ## Sealed
 

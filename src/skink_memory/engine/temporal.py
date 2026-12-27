@@ -104,7 +104,7 @@ def _parse_absolute_timestamp(value: Any) -> datetime | None:
         candidate = f"{candidate[:-1]}+00:00"
     try:
         return _as_utc(datetime.fromisoformat(candidate))
-    except ValueError:
+    except (ValueError, OverflowError):  # year 1 in UTC can be before year 1
         pass
 
     for timestamp_format in _ABSOLUTE_TIMESTAMP_FORMATS:
