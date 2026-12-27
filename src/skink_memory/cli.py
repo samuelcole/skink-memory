@@ -10,9 +10,10 @@ from pathlib import Path
 
 from skink_memory.agent_maps import AgentMapStore
 from skink_memory.backends import BACKENDS, DEFAULT_EMBEDDING, build_memory_system, load_model
+from skink_memory.engine.design.storage_type.repository import StoreUnreadable
 from skink_memory.importer import import_to_goose, import_to_milamem, read_facts
 from skink_memory.milamem_config import LLM_CHOICES, NONE_LLM
-from skink_memory.omp_exchange import BundleError, check_bundle, export_bundle, import_bundle, read_bundle, write_bundle_dir
+from skink_memory.omp_exchange import BundleError, check_bundle, export_bundle, import_bundle, load_stores, read_bundle, write_bundle_dir
 from skink_memory.omp_runtime import CAPABILITIES, OmpRuntime
 from skink_memory.one_writer import StorageInUse, only_writer
 from skink_memory.server import serve_omp_stdio, serve_stdio
@@ -47,6 +48,8 @@ def run_serve(argv: list[str]) -> None:
         parser.error("--surface omp requires --backend milamem")
     if args.surface == "omp" and args.llm != NONE_LLM:
         parser.error("--surface omp takes --llm none: --llm client needs the heams surface's MCP session")
+    # A store that can't be read is refused before the slow part, not after it.
+    load_stores(args.storage)
     # Before taking the folder, because it can take a minute: a server whose app
     # is gone notices only after that, and the next would wait for it. All that's
     # read from the store is read after, since another may have written meanwhile.
@@ -73,6 +76,7 @@ def _export_parser() -> argparse.ArgumentParser:
 def run_export(argv: list[str]) -> None:
     parser = _export_parser()
     args = parser.parse_args(argv)
+    load_stores(args.storage)
     if not args.storage.is_dir():
         parser.error(f"there is no memory storage at {args.storage}")
     with only_writer(args.storage):
@@ -96,6 +100,7 @@ def run_import(argv: list[str]) -> None:
         try:
             bundle = read_bundle(args.facts_file)
             check_bundle(bundle)  # a refused one leaves no storage behind
+            load_stores(args.storage)
             with only_writer(args.storage):
                 receipt = import_bundle(bundle, args.storage, embedding=args.embedding)
         except BundleError as error:
@@ -111,8 +116,13 @@ def run_import(argv: list[str]) -> None:
     else:
         if args.storage is None:
             parser.error("--to milamem requires --storage")
+        load_stores(args.storage)
         with only_writer(args.storage):
             import_to_milamem(facts, args.storage, llm=args.llm, embedding=args.embedding)
+
+
+# Skink's agent tells the person that their memories are still there.
+UNREADABLE = 3
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -121,6 +131,9 @@ def main(argv: list[str] | None = None) -> None:
         _run(argv)
     except StorageInUse as error:
         sys.exit(f"skink-memory: {error}")
+    except StoreUnreadable as error:
+        print(f"skink-memory: {error}", file=sys.stderr)
+        sys.exit(UNREADABLE)
 
 
 def _run(argv: list[str]) -> None:
