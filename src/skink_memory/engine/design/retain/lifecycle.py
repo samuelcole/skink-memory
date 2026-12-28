@@ -406,14 +406,16 @@ def _meet_what_came_since(
             return
 
 
-def _mark_forgotten(canonical_store: CanonicalMemoryStoreState, request_id: str) -> None:
+def _mark_forgotten(
+    canonical_store: CanonicalMemoryStoreState, request_id: str, sequence: int
+) -> None:
     """Marks what a request to forget is news about (SKK-578). An earlier
     request isn't something to forget."""
     request = next(record for record in canonical_store.records if record.id == request_id)
     if not forgotten.is_request(request):
         return
     about = set(request.metadata.get(same_thing.NEWS_ABOUT_META_KEY) or ())
-    about = _not_since(canonical_store, about, request)
+    about = _not_since(canonical_store, about, request.model_copy(update={"sequence": sequence}))
     forgotten.mark(
         canonical_store,
         {
@@ -474,6 +476,7 @@ class RetainLifecycle:
         alike: list[CanonicalMemoryRecord],
         *,
         ask: bool,
+        sequence: int,
     ) -> bool:
         """Skink: keeps, on what the user just said, which earlier memories it
         is news about, so it can lead them at recall: those the model picks
@@ -491,7 +494,9 @@ class RetainLifecycle:
         )
         if position is None:
             return ask
-        new = canonical_store.records[position]
+        # A repeat keeps the original record, but the same-message exception
+        # belongs to the message being processed, not the first request.
+        new = canonical_store.records[position].model_copy(update={"sequence": sequence})
         about = _not_since(canonical_store, _named_by(canonical_store, new), new)
         kept = _not_since(canonical_store, {record.id for record in alike}, new)
         alike = [record for record in alike if record.id in kept]
@@ -779,6 +784,7 @@ class RetainLifecycle:
                     )
                     unchecked.remove(record.id)
                     said_again = True
+        still_forgotten: set[int] = set()
         if typed_by_user(raw_record.metadata):
             # And no longer forgotten, whoever said it first.
             again = [
@@ -800,6 +806,15 @@ class RetainLifecycle:
                 for record in again
                 if _said_since_forgotten(canonical_store, record, said_at(raw_record.metadata))
             ]
+            # Apply the same ordering to projection as to restoration. A
+            # delayed message can contain new facts alongside an old one,
+            # even one observed on a page and therefore absent from known.
+            still_forgotten = {
+                index
+                for index in range(len(memories))
+                if not requests[index]
+                and any(r.id not in since and runtime._is_duplicate(memories[index], [r]) for r in again)
+            }
             restored = set(forgotten.clear(canonical_store, since))
             for position, record in enumerate(canonical_store.records):
                 said, before = said_at(raw_record.metadata), said_at(record.metadata)
@@ -824,8 +839,9 @@ class RetainLifecycle:
                             record,
                             ask_about(index, shown_with(index), []),
                             ask=model_answers,
+                            sequence=raw_record.sequence,
                         )
-                        _mark_forgotten(canonical_store, record.id)
+                        _mark_forgotten(canonical_store, record.id, raw_record.sequence)
             # Nothing was compared with it while it was forgotten, so a request
             # typed since can be about it too, without being linked to it.
             newer = _newer(canonical_store, raw_record.metadata) if LATE.get() else []
@@ -846,7 +862,8 @@ class RetainLifecycle:
         projected = [
             (index, memory, candidate_result)
             for index, (memory, candidate_result) in enumerate(zip(memories, candidate_results))
-            if not (dedup_enabled and runtime._is_duplicate(memory, known))
+            if index not in still_forgotten
+            and not (dedup_enabled and runtime._is_duplicate(memory, known))
         ]
         if not projected:
             if (typed and _mark_repeated(runtime, canonical_store, memories, raw_record.metadata)) or said_again:
@@ -954,8 +971,9 @@ class RetainLifecycle:
                     ask_about(index, shown, superseded_ids),
                     # A model that just failed isn't made to time out again.
                     ask=model_answers,
+                    sequence=raw_record.sequence,
                 )
-                _mark_forgotten(canonical_store, canonical_record.id)
+                _mark_forgotten(canonical_store, canonical_record.id, raw_record.sequence)
             # What the message itself asks to forget is marked below, and shown
             # to no model.
             if (

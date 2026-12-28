@@ -350,3 +350,37 @@ def test_a_newer_request_sent_late_reaches_what_was_said_between(memory: Memory,
     memory.say(JOB, FORGET_JOB, BANK)
     late(4, FORGET_JOB, [FORGET_JOB])
     assert memory.recalled() == {JOB: True, BANK: True, FORGET_JOB: False}
+
+
+def test_exact_repeat_covers_the_original_messages_fact(memory: Memory, written) -> None:
+    request = "The user asked to forget Mary Jane."
+    fact = "Mary Jane plays tennis."
+    written["both"] = [request, fact]
+    written["Forget Mary."] = ["The user asked to forget Mary."]
+    written["Forget Mary Jane."] = [request]
+    written[fact] = [fact]
+    memory.say("both")
+    assert memory.recalled()[fact] is False
+    memory.say("Forget Mary.")
+    assert memory.recalled()[fact] is True
+    memory.day = 3
+    memory.say("Forget Mary Jane.")
+    memory.day = 2  # Another chat delivers day 3 without knowing it is late.
+    memory.say(fact)
+    assert memory.recalled()[fact] is True
+
+
+def test_delayed_message_cannot_reproject_a_forgotten_observation(memory: Memory, written) -> None:
+    fact, other = "Mary Jane plays tennis.", "I like apples."
+    written[fact] = [fact]
+    written["Forget Mary Jane."] = ["The user asked to forget Mary Jane."]
+    written["both"] = [fact, other]
+    memory.say(fact, source="observed")
+    memory.day = 2
+    memory.say("Forget Mary Jane.")
+    assert memory.recalled()[fact] is True
+    memory.day = 1
+    memory.say("both")
+    active = [r for r in memory.engine._load_canonical_store().records if r.status == "active"]
+    assert any(r.content == other for r in active)
+    assert [FORGOTTEN_META_KEY in r.metadata for r in active if r.content == fact] == [True]
