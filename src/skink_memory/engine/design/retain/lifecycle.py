@@ -122,7 +122,9 @@ def _named_by(
     others = [
         record
         for record in canonical_store.records
-        if record.status == "active" and record.sequence != request.sequence
+        if record.status == "active"
+        and record.id != request.id
+        and record.sequence != request.sequence
     ]
     named = same_thing.names_who_is_forgotten(
         request.content, [record.content for record in others]
@@ -809,11 +811,11 @@ class RetainLifecycle:
             # Apply the same ordering to projection as to restoration. A
             # delayed message can contain new facts alongside an old one,
             # even one observed on a page and therefore absent from known.
+            # As in the whole-message check, case can distinguish addresses.
+            blocked = {r.content.strip() for r in again if r.id not in since}
             still_forgotten = {
-                index
-                for index in range(len(memories))
-                if not requests[index]
-                and any(r.id not in since and runtime._is_duplicate(memories[index], [r]) for r in again)
+                index for index, words in enumerate(memories)
+                if not requests[index] and words.strip() in blocked
             }
             restored = set(forgotten.clear(canonical_store, since))
             for position, record in enumerate(canonical_store.records):
