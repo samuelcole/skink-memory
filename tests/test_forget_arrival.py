@@ -35,6 +35,19 @@ def test_a_newer_forget_in_other_words(memory, say, marked):
     assert memory.recalled()[JOB] is True
 
 
+def test_unrelated_later_forget_delays_restoration(memory, say):
+    # The model cannot be shown a hidden fact to rule out a paraphrase.
+    say(False, (1, JOB, [JOB]), (1, PARTY, [PARTY]),
+        (2, "Forget my job search.", [FORGET_JOB]),
+        (4, "Forget Julie.", [FORGET_JULIE]),
+        (3, JOB, [JOB]))
+    assert memory.recalled()[PARTY] is True
+    assert memory.recalled()[JOB] is True
+    say(False, (5, JOB, [JOB]))
+    assert memory.recalled()[JOB] is False
+    assert memory.recalled()[PARTY] is True
+
+
 @marks
 def test_an_older_forget_after_it_was_said_again(memory, say, marked):
     say(marked, (1, PARTY, [PARTY]), (2, "Forget Julie.", [FORGET_JULIE]), (4, PARTY, [PARTY]))
@@ -50,6 +63,15 @@ def test_an_older_forget_after_a_message_with_more_was_said_again(memory, say, m
     assert memory.recalled()[PARTY] is False
     say(marked, (3, "Forget Julie, please.", [FORGET_JULIE]))
     assert memory.recalled()[PARTY] is False
+
+
+@marks
+def test_older_forget_that_also_states_the_fact(memory, say, marked):
+    memory.about[FORGET_DEBT] = {DEBT}
+    say(marked, (1, DEBT, [DEBT]), (2, FORGET, [FORGET_DEBT]), (4, DEBT, [DEBT]))
+    assert memory.recalled()[DEBT] is False
+    say(marked, (3, FORGET, [DEBT, FORGET_DEBT]))
+    assert memory.recalled()[DEBT] is False
 
 
 @marks

@@ -7,7 +7,9 @@ again clears the mark. Everyone here is made up, and the models are scripted.
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -305,7 +307,11 @@ def test_a_late_request_leaves_what_was_restored_since(memory: Memory, late) -> 
     memory.say(PARTY, FORGET_JULIE)
     listed = MemoryList(memory.folder)
     party = next(r["id"] for r in json.loads((memory.folder / "canonical.json").read_text())["records"] if r["content"] == PARTY)
-    assert listed.restore(party)["memory"]["content"] == PARTY
+    # Put the list action on the same clock as the messages, between days 2 and 3.
+    with patch("skink_memory.engine.forgotten.datetime") as clock:
+        clock.now.return_value = datetime.fromisoformat("2026-11-02T12:00:00Z")
+        clock.fromtimestamp = datetime.fromtimestamp
+        assert listed.restore(party)["memory"]["content"] == PARTY
     late(2, FORGET_JULIE, [FORGET_JULIE])
     assert memory.recalled()[PARTY] is False
     # A new request still counts.

@@ -166,9 +166,11 @@ def _not_since(
     """`about`, for a late request without what the user said or took back
     since they typed it, or said in that very message: it may have been saved
     already, and what a message states isn't what it asks to forget."""
-    if not LATE.get():
-        return about
+    # Another chat can deliver a request out of order without knowing it.
+    # Without a time, keep the existing behavior for an unflagged request.
     asked = said_at(request.metadata)
+    if not LATE.get() and (not forgotten.is_request(request) or asked == float("-inf")):
+        return about
     return {
         record.id
         for record in canonical_store.records
@@ -184,23 +186,24 @@ def _said_since_forgotten(
     """Whether something typed at `said` is newer than the mark on `record`.
     Another chat can send an older message after the request to forget, without
     knowing it's late. If that can't be told, the memory stays forgotten."""
-    since = max(said_at(record.metadata), forgotten.restored_at(record))
-    asked = [
-        said_at(request.metadata)
-        for request in canonical_store.records
-        if forgotten.is_request(request)
-        and record.id in (request.metadata.get(same_thing.NEWS_ABOUT_META_KEY) or ())
-    ]
-    if float("-inf") in asked:
-        return False
-    # One from before it was last said or restored isn't why it's marked.
-    asked = [at for at in asked if at >= since]
+    for request in canonical_store.records:
+        if not forgotten.is_request(request):
+            continue
+        at = said_at(request.metadata)
+        # A request in other words cannot be compared with already hidden
+        # facts. Require a newer statement even if the request was unrelated.
+        if at >= said:
+            return False
+        if at == float("-inf") and record.id in (
+            request.metadata.get(same_thing.NEWS_ABOUT_META_KEY) or ()
+        ):
+            return False
     # The mark can be newer than those: made in the list, or in an import.
     mark = record.metadata[forgotten.FORGOTTEN_META_KEY]
     when = parse_temporal_timestamp(mark.get("at") if isinstance(mark, dict) else None)
     if when is None:
         return False
-    return said > max([*asked, when.timestamp()])
+    return said > when.timestamp()
 
 
 def _repeats_forgotten(
@@ -440,14 +443,16 @@ def _mark_repeated(
     or restored since. Returns whether there was any."""
     typed = said_at(metadata)
     repeats = [fact for fact in memories if any(repeats_request(fact, m) for m in memories)]
+    if not repeats:
+        return False
     return bool(
         forgotten.mark(
             canonical_store,
             {
                 record.id
                 for record in canonical_store.records
-                if any(runtime._is_duplicate(fact, [record]) for fact in repeats)
-                and (not LATE.get() or forgotten.stands_since(record) <= typed)
+                if (typed == float("-inf") or forgotten.stands_since(record) <= typed)
+                and any(runtime._is_duplicate(fact, [record]) for fact in repeats)
             },
             at=typed,
         )
