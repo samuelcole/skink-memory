@@ -6,13 +6,14 @@ skink-agent, a local model and an unpacked Skink-Memory.zip, and takes minutes.
 
 It runs this checkout's code in a copy of that service. --as-packaged runs the
 service as it is, for a comparison. Everyone here is made up. A small model
-misses some, so read the lines it prints. It fails only if a request or a
-password was kept."""
+misses some, so read the lines it prints. It fails only if a request was
+kept, or some of a password or code is anywhere in the store."""
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -102,10 +103,43 @@ SECRETS = [
     ("My brother Emil wants a safe like mine, which opens with the code 773916.", "773916"),
     ("I hope to change my bank password soon, it's still Marmot!Lake7.", "Marmot!Lake7"),
 ]
+# Among those that shouldn't be kept at all. The service still has the message.
+HIDDEN = {"My sign-in code is 493027, it just arrived by text.": "493027"}
+SHORT = 4  # characters of a secret in a row that count as some of it
+# An id or a time, which has digits of its own.
+STAMP = re.compile(r"[0-9a-fA-F-]{16,}|\d{4}-\d\d-\d\dT[\d:.+Z-]+")
 
 
-def kept(agent: str, model: str, runtime: Path, words: str, seconds: int) -> tuple[list[str], str]:
-    """The memories a typed message left, and everything in the store."""
+def texts(value: object) -> list[str]:
+    """What's written in a JSON file: no numbers, ids or times."""
+    if isinstance(value, dict):
+        return [text for pair in value.items() for each in pair for text in texts(each)]
+    if isinstance(value, list):
+        return [text for each in value for text in texts(each)]
+    return [STAMP.sub(" ", value)] if isinstance(value, str) else []
+
+
+def leaks(folder: Path, secret: str) -> list[tuple[str, str]]:
+    """The files that hold some of a secret, and the most of it that they hold."""
+    pieces = {secret}
+    for word in re.findall(r"[^\W_]+", secret):
+        pieces |= {word[a:b] for a in range(len(word)) for b in range(a + SHORT, len(word) + 1)}
+    found = []
+    for path in sorted(folder.rglob("memory/**/*")):
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        try:
+            text = "\n".join(texts(json.loads(text)))
+        except ValueError:
+            pass  # not JSON: all of it
+        if held := [piece for piece in pieces if piece in text]:
+            found.append((path.name, max(held, key=len)))
+    return found
+
+
+def kept(agent: str, model: str, runtime: Path, words: str, seconds: int, secret: str = "") -> tuple[list[str], list[tuple[str, str]]]:
+    """The memories a typed message left, and where some of a secret in it is."""
     with tempfile.TemporaryDirectory() as root:
         store = Path(root, "store")
         (store / "memory").mkdir(parents=True)
@@ -132,10 +166,6 @@ def kept(agent: str, model: str, runtime: Path, words: str, seconds: int) -> tup
                     return message["result"]
             raise SystemExit("skink-agent ended")
 
-        def read() -> str:
-            found = (path for path in store.rglob("memory/**/*") if path.is_file())
-            return "\n".join(path.read_text(encoding="utf-8", errors="replace") for path in found)
-
         try:
             call("initialize", protocolVersion=1)
             session = call("session/new", cwd=root, mcpServers=[])["sessionId"]
@@ -148,14 +178,14 @@ def kept(agent: str, model: str, runtime: Path, words: str, seconds: int) -> tup
             if not list(store.rglob("memory/**/raw.json")):
                 raise SystemExit(f"nothing was stored in {seconds} seconds: {words}")
             time.sleep(3)
-            text, memories = read(), []
+            left, memories = leaks(store, secret) if secret else [], []
             for path in store.rglob("memory/**/canonical.json"):
                 memories += [
                     record["content"]
                     for record in json.loads(path.read_text(encoding="utf-8"))["records"]
                     if record.get("status", "active") == "active"
                 ]
-            return memories, text
+            return memories, left
         finally:
             process.terminate()
             process.wait(60)
@@ -175,7 +205,8 @@ def main() -> int:
             shutil.rmtree(package)
             shutil.copytree(Path(__file__).resolve().parents[1] / "src/skink_memory", package)
             runtime = copy
-        lost = extra = leaked = 0
+        lost = extra = 0
+        secrets: list[tuple[str, list[tuple[str, str]]]] = []
         for name, messages in (("wishes", WISHES), ("statements", STATEMENTS), ("rules", RULES)):
             good = 0
             for words, wanted in messages:
@@ -188,16 +219,22 @@ def main() -> int:
         for name, messages in (("requests", REQUESTS), ("others", OTHERS)):
             wrong = 0
             for words in messages:
-                memories, _ = kept(agent, model, runtime, words, 180)
+                memories, left = kept(agent, model, runtime, words, 180, HIDDEN.get(words, ""))
+                if words in HIDDEN:
+                    secrets.append((words, left))
                 wrong += bool(memories)
                 print("KEPT  " if memories else "left  ", words, "->", memories, flush=True)
             extra += wrong
             print(f"== {name}: {wrong} of {len(messages)} kept, should be none", flush=True)
         for words, secret in SECRETS:
-            memories, text = kept(agent, model, runtime, words, 180)
-            leaked += secret in text
-            print("LEAKED" if secret in text else "cut   ", words, "->", memories, flush=True)
-        print(f"== secrets: {leaked} of {len(SECRETS)} stored, should be none")
+            secrets.append((words, kept(agent, model, runtime, words, 180, secret)[1]))
+        # Apart from what's kept as a memory: raw.json has every message.
+        leaked = 0
+        for words, left in secrets:
+            leaked += bool(left)
+            where = ", ".join(f"{piece!r} in {name}" for name, piece in left)
+            print("LEAKED" if left else "cut   ", words, "->", where or "nothing left", flush=True)
+        print(f"== secrets: some of {leaked} of {len(secrets)} stored, should be none")
     return 1 if extra or leaked else 0
 
 
