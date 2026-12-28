@@ -507,3 +507,47 @@ def test_a_late_paraphrase_gets_the_time_it_was_forgotten_in_the_list(memory: Me
     assert marks[0] == marks[1]
     late(4, other, [other])
     assert other not in newest_first(memory)
+
+
+def test_a_newer_request_it_was_not_linked_to_still_counts(memory: Memory, late) -> None:
+    """It was forgotten already when that request came, so nothing compared
+    them. Said again in between, it's compared now."""
+    first = "The user asked to forget their search for work."
+    memory.about[first] = {JOB}
+    memory.say(JOB, first)
+    memory.day = 3
+    memory.say(FORGET_JOB)  # day 4
+    late(3, JOB, [JOB])
+    assert memory.recalled()[JOB] is True
+    assert JOB not in newest_first(memory)
+    late(5, JOB, [JOB])
+    assert memory.recalled()[JOB] is False
+
+
+def test_and_when_nobody_can_tell_it_stays_forgotten(memory: Memory, late, monkeypatch) -> None:
+    first = "The user asked to forget their search for work."
+    memory.about[first] = {JOB}
+    memory.say(JOB, first)
+    memory.day = 3
+    memory.say(FORGET_JOB)
+    before = files(memory)
+
+    def no_model(*_: object) -> list[int]:
+        raise RuntimeError("no client model")
+
+    monkeypatch.setattr(same_thing, "judge_same_thing", no_model)
+    assert late(3, JOB, [JOB]) == retain_lifecycle.NOT_JUDGED
+    assert json.loads(files(memory)["canonical.json"]) == json.loads(before["canonical.json"])
+
+
+def test_all_that_a_repeated_message_brings_back_gets_its_time(memory: Memory, late) -> None:
+    """Also what the model left out this time: an older request that comes
+    later still must not hide it again."""
+    both = "Julie's off to Tom's do. My sister lives in Porto."
+    late(1, both, [PARTY, SISTER], is_late=False)
+    late(2, FORGET_JULIE, [FORGET_JULIE], is_late=False)
+    late(5, BANK, [BANK], is_late=False)
+    late(4, both, [SISTER])
+    assert memory.recalled()[PARTY] is False
+    late(3, "Forget Julie, please", [FORGET_JULIE])
+    assert memory.recalled()[PARTY] is False

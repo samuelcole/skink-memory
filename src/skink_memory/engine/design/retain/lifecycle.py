@@ -279,12 +279,15 @@ def _meet_what_came_since(
     typed_words: str,
     similarity_floor: float,
     must_keep: bool,
+    brought_back: bool = False,
 ) -> None:
     """What the user said or did since they typed `late`, applied to it now, as
     it was to what had already arrived (SKK-569): it's marked forgotten, linked
     to newer news about it, or replaced. The newer one always wins. When nothing
     can tell whether they asked to forget it, this raises _NobodyCanTell, or, if
-    the message must be kept, it's marked: it stays, and isn't brought up."""
+    the message must be kept, it's marked: it stays, and isn't brought up.
+    One that `late` just brought back has a forgotten time of its own, already
+    compared, so what resembles it doesn't count."""
     typed = said_at(late.metadata)
     fact = [late.content]
     model = runtime.config.consolidation.llm_model
@@ -315,7 +318,7 @@ def _meet_what_came_since(
         about = bool(same_thing.names_who_is_forgotten(request.content, fact))
         if not about and request.status == "active":
             try:
-                about = hidden(request) or bool(
+                about = hidden(request) or hidden(late) or bool(
                     same_thing.judge_same_thing(model, request.content, fact)
                 )
             except Exception:
@@ -337,7 +340,8 @@ def _meet_what_came_since(
     gone = [
         record
         for record in canonical_store.records
-        if forgotten.gone_at(record) > answered.get(record.id, float("-inf"))
+        if not brought_back
+        and forgotten.gone_at(record) > answered.get(record.id, float("-inf"))
         and _gone_since(canonical_store, record, typed)
         and not _same_message(record, late)
     ]
@@ -682,6 +686,20 @@ class RetainLifecycle:
                 temporal_result=temporal_result,
             )
 
+        def not_judged() -> RetainOutcome:
+            # Nothing is saved yet, so the client can send it again.
+            kept = runtime._load_canonical_store().records
+            if dedup_enabled:
+                runtime._forget_embeddings(memories, kept)
+            return RetainOutcome(
+                message=NOT_JUDGED,
+                status="skipped",
+                raw_write_count=0,
+                canonical_write_count=0,
+                stored_raw_count=len(raw_store.records),
+                stored_canonical_count=len(kept),
+            )
+
         if judged is not None and not judged.keep:
             return raw_only(SAYS_NOTHING)
 
@@ -768,11 +786,11 @@ class RetainLifecycle:
                 for record in again
                 if _said_since_forgotten(canonical_store, record, said_at(raw_record.metadata))
             ]
-            forgotten.clear(canonical_store, since)
+            restored = set(forgotten.clear(canonical_store, since))
             for position, record in enumerate(canonical_store.records):
                 said, before = said_at(raw_record.metadata), said_at(record.metadata)
                 # The same time: a request kept before a model could judge it.
-                if record.id in repeated_ids and (
+                if record.id in repeated_ids | restored and (
                     said > before or (said == before and forgotten.is_request(record))
                 ):
                     provenance = raw_record.metadata["skink/provenance"]
@@ -781,7 +799,7 @@ class RetainLifecycle:
                         update={"metadata": metadata}
                     )
                     said_again = True
-                    if forgotten.is_request(record):
+                    if record.id in repeated_ids and forgotten.is_request(record):
                         # Asked again: also about what was said since.
                         index = next(
                             i for i, m in enumerate(memories) if runtime._is_duplicate(m, [record])
@@ -794,6 +812,23 @@ class RetainLifecycle:
                             ask=model_answers,
                         )
                         _mark_forgotten(canonical_store, record.id)
+            # Nothing was compared with it while it was forgotten, so a request
+            # typed since can be about it too, without being linked to it.
+            newer = _newer(canonical_store, raw_record.metadata) if LATE.get() else []
+            for record in [r for r in canonical_store.records if r.id in restored]:
+                try:
+                    _meet_what_came_since(
+                        runtime,
+                        canonical_store,
+                        record,
+                        [r for r in newer if r.id not in restored],
+                        typed_words,
+                        self.similarity_floor,
+                        must_keep=any(requests),
+                        brought_back=True,
+                    )
+                except _NobodyCanTell:
+                    return not_judged()
         projected = [
             (index, memory, candidate_result)
             for index, (memory, candidate_result) in enumerate(zip(memories, candidate_results))
@@ -927,18 +962,7 @@ class RetainLifecycle:
                         must_keep=any(requests),
                     )
                 except _NobodyCanTell:
-                    # Nothing else is saved yet, so the client can send it again.
-                    kept = runtime._load_canonical_store().records
-                    if dedup_enabled:
-                        runtime._forget_embeddings(memories, kept)
-                    return RetainOutcome(
-                        message=NOT_JUDGED,
-                        status="skipped",
-                        raw_write_count=0,
-                        canonical_write_count=0,
-                        stored_raw_count=len(raw_store.records),
-                        stored_canonical_count=len(kept),
-                    )
+                    return not_judged()
             # Marks it as unchecked so consolidate() knows to compare it later.
             canonical_store.pending_consolidation_ids.append(canonical_record.id)
 
