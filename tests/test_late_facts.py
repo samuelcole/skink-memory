@@ -551,3 +551,38 @@ def test_all_that_a_repeated_message_brings_back_gets_its_time(memory: Memory, l
     assert memory.recalled()[PARTY] is False
     late(3, "Forget Julie, please", [FORGET_JULIE])
     assert memory.recalled()[PARTY] is False
+
+
+def test_a_request_repeated_since_is_not_the_message_that_first_made_it(memory: Memory, late) -> None:
+    """The first one stated the debt too, so the two were saved together."""
+    memory.about[FORGET_DEBT] = {DEBT}
+    late(1, "Forget that I'm in debt.", [DEBT, FORGET_DEBT], is_late=False)
+    late(3, "Forget that I'm in debt.", [FORGET_DEBT], is_late=False)
+    late(2, "I'm in debt.", [DEBT])
+    assert memory.recalled()[DEBT] is True
+    late(4, "I'm in debt.", [DEBT])
+    assert memory.recalled()[DEBT] is False
+
+
+def test_what_is_brought_back_unchecked_is_shown_to_no_online_ai(memory: Memory, late, monkeypatch) -> None:
+    both = "Julie's off to Tom's do. My sister lives in Porto."
+    late(1, both, [PARTY, SISTER], is_late=False)
+    store = memory.engine._load_canonical_store()
+    for record in store.records:
+        record.metadata.pop(CHECKED_META_KEY)
+    memory.engine._save_canonical_store(store)
+    late(2, FORGET_JULIE, [FORGET_JULIE], is_late=False)
+    late(5, BANK, [BANK], is_late=False)
+    shown: list = []
+    monkeypatch.setattr(same_thing, "judge_same_thing", lambda model, new, old: shown.extend([new, *old]) or [])
+    monkeypatch.setattr(
+        consolidation, "judge_cluster",
+        lambda config, records: shown.extend(r.content for r in records) or ConsolidationVerdict(relationship="related"),
+    )
+    token = CHECKED_ONLY.set(True)
+    try:
+        late(4, both, [SISTER])
+    finally:
+        CHECKED_ONLY.reset(token)
+    assert PARTY not in shown
+    assert memory.recalled()[PARTY] is False

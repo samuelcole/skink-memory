@@ -303,6 +303,12 @@ def _meet_what_came_since(
     def hidden(record: CanonicalMemoryRecord) -> bool:
         return CHECKED_ONLY.get() and CHECKED_META_KEY not in record.metadata
 
+    def same(record: CanonicalMemoryRecord) -> bool:
+        # Said again since, what was saved together is from two messages now.
+        if brought_back and said_at(record.metadata) != typed:
+            return False
+        return _same_message(record, late)
+
     forgot: list[float] = []
     unanswered = False
     # Also a request that has itself been deleted: that took nothing back. But
@@ -312,7 +318,7 @@ def _meet_what_came_since(
         for record in canonical_store.records
         if forgotten.is_request(record)
         and said_at(record.metadata) >= typed
-        and not _same_message(record, late)
+        and not same(record)
     ]
     for request in requests:
         about = bool(same_thing.names_who_is_forgotten(request.content, fact))
@@ -359,7 +365,7 @@ def _meet_what_came_since(
         raise _NobodyCanTell
 
     news = [record for record in newer if not forgotten.is_request(record) and not hidden(record)]
-    if not news:
+    if not news or hidden(late):
         return
     like_fact = runtime._likeness(fact, news)
     like_typed = runtime._likeness(same_thing.sentences(typed_words), news)
