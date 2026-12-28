@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Callable
 from contextvars import ContextVar
 from typing import Any
 
@@ -31,6 +32,10 @@ CHECKED_ONLY: ContextVar[bool] = ContextVar("checked_only", default=False)
 # Set for one call: the user has typed or changed something since this message.
 # Only what it asks to forget still counts, and not for anything newer.
 LATE: ContextVar[bool] = ContextVar("late", default=False)
+
+# Called by a save right before its first write, with the ID of its raw record,
+# whether the canonical store is the last file it writes, and its answer (turns.py).
+SAVING: ContextVar[Callable[[str, bool, str], None] | None] = ContextVar("saving", default=None)
 
 # A small model copies its examples. One that began "My cousin Ottoline" often
 # made a cousin of someone a message named, so none here says who a named person
