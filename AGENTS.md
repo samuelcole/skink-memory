@@ -6,6 +6,8 @@ Before changing who owns stored state or policy, or how callers use it, trace on
 
 Keep experiments reversible and consolidate or remove them before readiness. In recall evaluations, reserve held-out variants. Even in prototypes, block keyword lists, semantic regexes or case-specific branches that guess intent or patch model misses. Parsing a record format is fine. Review original failures and unassisted model results alongside system results, including retries and fallbacks. Don't loosen tests or scoring.
 
+Apply the same recall rules to every publisher's declared capabilities and explicitly learned behavior. Don't favor demos through tool-name fingerprints, host-specific prompt hints or privileged defaults. Verify generality with renamed tools and an unrelated site, respecting each site's memory boundaries.
+
 Before readiness, have an independent reviewer follow that operation through the resulting system, including companion changes. Recheck interactions when combining heads. Even with green tests, hold for a material regression such as requiring every caller to maintain its own deduplication history. Record the evidence, harm, simpler remedy and passing condition with the reviewed heads in the handoff. Recheck the fix and affected paths only; take unresolved tradeoffs to the maintainer. Neither file size nor taste warrants a hold; splitting files alone doesn't fix ownership.
 
 ## Commit attribution
