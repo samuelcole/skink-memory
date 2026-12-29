@@ -298,6 +298,11 @@ class RetainLifecycle:
                 ask = False
         # "Ann Arbor" isn't Ann. No model is shown what's forgotten already.
         still = _not_since(canonical_store, {record.id for record in perhaps} - about, new)
+        # Keep the newer request's time for already forgotten names. Otherwise
+        # a message typed between the two requests could bring one back.
+        about.update(
+            record.id for record in perhaps if record.id in still and forgotten.is_marked(record)
+        )
         perhaps = [
             record
             for record in perhaps

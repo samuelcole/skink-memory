@@ -105,6 +105,38 @@ ARBOR, SMITH = "The user lives in Ann Arbor.", "Ann Smith is the user's dentist.
 AUNT, FORGET_ANN = "The user visits Aunt Ann on Sundays.", "The user asked to forget Ann."
 
 
+def test_a_marked_longer_name_keeps_the_newer_forget_time(memory: Memory) -> None:
+    def say(day: int, words: str) -> str:
+        source = {"source": "user_turn", "at": f"2026-11-{day:02d}T00:00:00Z"}
+        return memory.engine.retain(words, metadata={"skink/provenance": source})
+
+    say(1, SMITH)
+    say(5, "The user asked to forget Ann Smith.")
+    assert memory.recalled()[SMITH]
+    say(20, FORGET_ANN)
+    # Another chat may not know its message is late.
+    assert say(10, SMITH).startswith("Too late")
+    assert memory.recalled()[SMITH]
+    say(21, SMITH)
+    assert not memory.recalled()[SMITH]
+
+
+def test_neither_judge_sees_a_marked_longer_name(memory: Memory, monkeypatch: pytest.MonkeyPatch) -> None:
+    memory.say(SMITH, "The user asked to forget Ann Smith.", ARBOR)
+    assert memory.recalled()[SMITH]
+    seen = {"general": [], "name": []}
+
+    def judge(which, earlier):
+        seen[which].extend(earlier)
+        return []
+
+    monkeypatch.setattr(same_thing, "judge_same_thing", lambda _, new, earlier: judge("general", earlier))
+    monkeypatch.setattr(same_thing, "judge_same_name", lambda _, new, earlier: judge("name", earlier))
+    memory.say(FORGET_ANN)
+    assert seen == {"general": [ARBOR], "name": [ARBOR]}
+    assert not memory.recalled()[ARBOR]
+
+
 @pytest.mark.parametrize("answers", [True, False])
 def test_part_of_a_longer_name_is_left_to_the_model(
     memory: Memory, monkeypatch: pytest.MonkeyPatch, answers: bool
