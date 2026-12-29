@@ -198,7 +198,9 @@ def _said_since_forgotten(
     return when is not None and said > when.timestamp()
 
 
-def _mark_forgotten(canonical_store: CanonicalMemoryStoreState, request_id: str) -> None:
+def _mark_forgotten(
+    canonical_store: CanonicalMemoryStoreState, request_id: str, *, repeated: bool = False
+) -> None:
     """Marks what a request to forget is news about (SKK-578). An earlier
     request isn't something to forget."""
     request = next(record for record in canonical_store.records if record.id == request_id)
@@ -206,7 +208,7 @@ def _mark_forgotten(canonical_store: CanonicalMemoryStoreState, request_id: str)
         return
     about = set(request.metadata.get(same_thing.NEWS_ABOUT_META_KEY) or ())
     about = _not_since(canonical_store, about, request)
-    forgotten.mark(
+    marked = forgotten.mark(
         canonical_store,
         {
             record.id
@@ -214,6 +216,10 @@ def _mark_forgotten(canonical_store: CanonicalMemoryStoreState, request_id: str)
             if record.id in about and not forgotten.is_request(record)
         },
     )
+    # False distinguishes a known miss from an older store. Repeating the
+    # request without marking anything new doesn't change its prior outcome.
+    if marked or not repeated:
+        request.metadata[forgotten.MATCHED_FORGET] = bool(marked)
 
 
 def _mark_repeated(
@@ -221,17 +227,19 @@ def _mark_repeated(
 ) -> bool:
     """Marks what a message asks to forget and states in the same breath, just
     now or in the same words before. Returns whether there was any."""
-    repeats = [fact for fact in memories if any(repeats_request(fact, m) for m in memories)]
-    return bool(
-        forgotten.mark(
-            canonical_store,
-            {
-                record.id
-                for record in canonical_store.records
-                if any(runtime._is_duplicate(fact, [record]) for fact in repeats)
-            },
-        )
-    )
+    repeats = [(fact, m) for fact in memories for m in memories if repeats_request(fact, m)]
+    if not repeats:
+        return False
+    records = canonical_store.records
+    matches = [(r.id, m) for r in records for fact, m in repeats if runtime._is_duplicate(fact, [r])]
+    marked = set(forgotten.mark(canonical_store, {key for key, _ in matches}))
+    requests = {m for key, m in matches if key in marked}
+    for record in records:
+        if record.status != "active" or not typed_by_user(record.metadata):
+            continue
+        if forgotten.is_request(record) and any(runtime._is_duplicate(m, [record]) for m in requests):
+            record.metadata[forgotten.MATCHED_FORGET] = True
+    return bool(marked)
 
 
 def _like_typed(
@@ -616,7 +624,7 @@ class RetainLifecycle:
                             ask_about(index, shown_with(index), []),
                             ask=model_answers,
                         )
-                        _mark_forgotten(canonical_store, record.id)
+                        _mark_forgotten(canonical_store, record.id, repeated=True)
         projected = [
             (index, memory, candidate_result)
             for index, (memory, candidate_result) in enumerate(zip(memories, candidate_results))

@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
 from .keep import ASKED_TO_FORGET, DERIVED_FROM_META_KEY, typed_by_user
+from .same_thing import NEWS_ABOUT_META_KEY
 from .temporal import parse_temporal_timestamp
 
 if TYPE_CHECKING:
@@ -22,6 +23,8 @@ if TYPE_CHECKING:
 
 # {"at": when it was forgotten, ISO 8601}
 FORGOTTEN_META_KEY = "skink/forgotten"
+# On the request, not its target. Stays true when the fact is said again.
+MATCHED_FORGET = "skink/matched_forget"
 # {"at": when the person took that back, ISO 8601}
 RESTORED_META_KEY = "skink/restored"
 
@@ -86,6 +89,22 @@ def is_request(record: CanonicalMemoryRecord) -> bool:
     arrived = (record.metadata.get("skink/omp") or {}).get("object") or {}
     claimed = arrived.get("skink.provenance")
     return not isinstance(claimed, dict) or claimed.get("source") not in ("observed", "inferred", "conversation")
+
+
+def for_recall(records: list[CanonicalMemoryRecord]) -> list[CanonicalMemoryRecord]:
+    """Older requests lack the outcome. Only infer it from a still-marked
+    fact they link to, even if that fact isn't eligible for this model."""
+    marked = {r.id for r in records if is_marked(r) and not is_request(r)}
+    if not marked:
+        return records
+    result = []
+    for record in records:
+        meta = record.metadata
+        if (MATCHED_FORGET not in meta and is_request(record)
+                and not marked.isdisjoint(meta.get(NEWS_ABOUT_META_KEY) or ())):
+            record = record.model_copy(update={"metadata": {**meta, MATCHED_FORGET: True}})
+        result.append(record)
+    return result
 
 
 def forgotten_messages(store: CanonicalMemoryStoreState) -> set[str]:
