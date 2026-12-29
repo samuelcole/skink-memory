@@ -186,6 +186,11 @@ class EmbeddingCache:
                 self._revision += 1
             self._vectors[key] = vector
 
+    def clear(self) -> None:
+        with self._lock:
+            self._vectors.clear()
+            self._revision += 1  # overwrite even an unreadable cache on disk
+
     def snapshot_if_dirty(self) -> tuple[dict[str, list[float]], int] | None:
         with self._lock:
             if self._revision == self._persisted_revision:

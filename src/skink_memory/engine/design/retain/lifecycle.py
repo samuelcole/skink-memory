@@ -429,7 +429,26 @@ class RetainLifecycle:
         # embedding failure here leaves both stores untouched.
         now = datetime.now(timezone.utc)
         canonical_store = runtime._load_canonical_store()
-        dedup_enabled = runtime.config.dedup_strategy.enabled
+        # A passive visit must not ask a model to compare similar memories.
+        # Keep one copy of an identical observation, even outside the normal
+        # comparison window. Revisiting cannot undo the person's Forget.
+        provenance = metadata.get("skink/provenance") or {}
+        observed = provenance.get("source") == "observed"
+        if observed:
+            for record in canonical_store.records:
+                earlier = record.metadata.get("skink/provenance") or {}
+                if (
+                    record.status == "active"
+                    and earlier.get("source") == "observed"
+                    and earlier.get("site") == provenance.get("site")
+                    and record.content == content
+                ):
+                    return RetainOutcome(
+                        message="Already observed.", status="skipped", raw_write_count=0,
+                        canonical_write_count=0, stored_raw_count=len(runtime._load_raw_store().records),
+                        stored_canonical_count=len(canonical_store.records),
+                    )
+        dedup_enabled = runtime.config.dedup_strategy.enabled and not observed
         dedup_records = (
             runtime._windowed_active_canonical_records(
                 canonical_store.records,
@@ -491,8 +510,8 @@ class RetainLifecycle:
         def raw_only(message: str) -> RetainOutcome:
             if message != NOT_JUDGED_BUT_FORGOT:  # that one is judged again
                 _about_to_save(raw_record.id, False, message)
-            # Raw stays a complete audit trail: nothing is ever erased, but
-            # what isn't projected can't be recalled.
+            # What isn't projected can't be recalled. Clearing browsing
+            # history also removes the corresponding raw records.
             raw_store.records.append(raw_record)
             runtime._save_raw_store(raw_store)
             return RetainOutcome(
@@ -721,7 +740,8 @@ class RetainLifecycle:
                 )
                 _mark_forgotten(canonical_store, canonical_record.id)
             # Marks it as unchecked so consolidate() knows to compare it later.
-            canonical_store.pending_consolidation_ids.append(canonical_record.id)
+            if not observed:
+                canonical_store.pending_consolidation_ids.append(canonical_record.id)
 
         # Skink: a fact folded into a memory that a later fact of this message
         # then replaced would be lost with it.

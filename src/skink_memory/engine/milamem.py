@@ -388,6 +388,12 @@ class MilaMemMemorySystem(BaseMemorySystem):
             return {}
         return raw if isinstance(raw, dict) else {}
 
+    def clear_embedding_cache(self) -> None:
+        """History removal also erases the text in cache keys. The server
+        excludes recall and other writes until both stores are updated."""
+        self._embedding_cache.clear()
+        self._save_embedding_cache()
+
     def _save_embedding_cache(self) -> None:
         path = self.config.embedding_cache_path
         if path is None:

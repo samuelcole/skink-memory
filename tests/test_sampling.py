@@ -198,7 +198,8 @@ async def test_a_page_never_supersedes_what_the_user_said(tmp_path):
         backend="milamem", storage=tmp_path, llm="client", sampling_callback=model
     ) as session:
         assert not (await _retain(session, FIRST, "user_turn")).isError
-        assert not (await _retain(session, SECOND, "observed")).isError
+        # Only inferred page memories can ask for a comparison now.
+        assert not (await _retain(session, SECOND, "inferred")).isError
 
     assert len(model.requests) == 1
     records = _records(tmp_path)
@@ -222,7 +223,7 @@ async def test_an_overheard_conversation_never_supersedes_what_the_user_said(tmp
 
 
 @pytest.mark.parametrize(
-    ("older", "newer"), [("conversation", "observed"), ("inferred", "conversation")]
+    ("older", "newer"), [("conversation", "inferred"), ("inferred", "conversation")]
 )
 async def test_a_page_and_a_conversation_never_supersede_each_other(tmp_path, older, newer):
     model = Model(_verdict("conflict", 0))

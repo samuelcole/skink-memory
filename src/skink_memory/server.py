@@ -196,6 +196,11 @@ LIST_TOOLS = [
     ),
     _app_tool("memory_forget", "Forget one memory.", {"id": _MEMORY_ID}),
     _app_tool("memory_restore", "Take back forgetting one memory.", {"id": _MEMORY_ID}),
+    _app_tool(
+        "memory_clear_browsing", "Erase browsing memories when the person clears history.",
+        {"host": {"type": "string", "minLength": 1, "maxLength": 300}, "under": {"type": "boolean"}},
+        optional=("host", "under"),
+    ),
 ]
 
 TOOL_NAMES = tuple(tool.name for tool in TOOLS)
@@ -255,6 +260,9 @@ def build_server(
     # for them, since every operation reloads the stores and saves atomically,
     # and a turn's recall must not sit behind a retain waiting on the model.
     writes = anyio.Lock()
+    # A recall can write earlier words back into the embedding cache. Drain
+    # readers only for history removal, never for an ordinary model-backed save.
+    recalls = anyio.Lock()
 
     async def write(operation):
         # Shielded: a client that gives up on a write still gets it done, so a
@@ -326,7 +334,8 @@ def build_server(
                 return {"stored": False, "reason": "The memory couldn't be saved."}
             return {"stored": True}
         if name == "recall":
-            return await _in_thread(lambda: _handle_recall(memory, arguments))
+            async with recalls:
+                return await _in_thread(lambda: _handle_recall(memory, arguments))
         if name == "delete":
             return {"result": await write(lambda: memory.delete(arguments["query"]))}
         if name == "consolidate":
@@ -354,6 +363,13 @@ def build_server(
                     arguments["id"], content, provenance, lambda words: tells_no_secret(words, judge)
                 )
             )
+        if name == "memory_clear_browsing":
+            if "under" in arguments and "host" not in arguments:
+                return _error("A domain is required for under.")
+            async with recalls:
+                return await write(lambda: listed.clear_browsing(
+                    arguments.get("host"), arguments.get("under", False), memory.clear_embedding_cache
+                ))
         if name == "memory_forget":
             return await write(lambda: listed.forget(arguments["id"]))
         if name == "memory_restore":

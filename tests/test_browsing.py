@@ -1,0 +1,95 @@
+"""What survives a repeat visit, Forget and clearing browser history."""
+
+import pytest
+
+from conftest import mcp_client
+from skink_memory import omp_exchange as exchange
+from skink_memory.memory_list import MemoryList
+from skink_memory.omp_runtime import OmpRuntime
+from skink_memory.omp_exchange import load_stores
+
+
+async def _visit(session, host, text, source="observed"):
+    provenance = {
+        "source": source, "chat_id": "task", "at": "2026-12-01T10:00:00Z",
+        "site": f"https://{host}" if host else None, "fragment": None,
+    }
+    reply = await session.call_tool("retain", {"content": text}, meta={"skink/provenance": provenance})
+    assert reply.structuredContent == {"stored": True}
+
+
+async def _rows(session):
+    reply = await session.call_tool("memory_list", {})
+    return {row["content"]: row["id"] for row in reply.structuredContent["memories"]}
+
+
+async def test_repeat_and_clear(tmp_path):
+    calls = []
+
+    async def unexpected(*args):
+        calls.append(True)
+        raise AssertionError("browsing must not ask the model")
+
+    async with mcp_client(backend="milamem", storage=tmp_path, llm="client", sampling_callback=unexpected) as session:
+        for _ in range(20):
+            await _visit(session, "arc.example", "Opened Salt wheel on arc.example.")
+        await _visit(session, "arc.example", "Opened Salt wheels on arc.example.")
+        assert not calls
+        rows = await _rows(session)
+        assert len(rows) == 2
+        assert len(load_stores(tmp_path)[0].records) == 2
+        key = rows["Opened Salt wheel on arc.example."]
+        await session.call_tool("memory_forget", {"id": key})
+        await _visit(session, "arc.example", "Opened Salt wheel on arc.example.")
+        assert len(await _rows(session)) == 1
+
+    async with mcp_client(backend="milamem", storage=tmp_path) as session:
+        await _visit(session, "sub.arc.example", "A separate guess.", "inferred")
+        await _visit(session, "notarc.example", "A separate site.")
+        await _visit(session, None, "My favorite shop is arc.example.", "user_turn")
+        await session.call_tool("recall", {"query": "Salt wheels"})
+        cache = tmp_path / "canonical.embeddings.json"
+        assert "Salt wheels" in cache.read_text()
+        assert (await session.call_tool("memory_clear_browsing", {"host": ""})).isError
+        assert (await session.call_tool("memory_clear_browsing", {"under": True})).isError
+        assert len(await _rows(session)) == 4
+        assert not (await session.call_tool("memory_clear_browsing", {"host": "arc.example"})).isError
+        assert len(await _rows(session)) == 3
+        await session.call_tool("recall", {"query": "favorite shop"})
+        assert "Salt wheel" not in cache.read_text()
+        assert (await session.call_tool("memory_restore", {"id": key})).structuredContent == {"memory": None}
+        for _ in range(2):
+            assert not (await session.call_tool("memory_clear_browsing", {"host": "arc.example", "under": True})).isError
+        assert set(await _rows(session)) == {"A separate site.", "My favorite shop is arc.example."}
+
+    async with mcp_client(backend="milamem", storage=tmp_path) as session:
+        assert not (await session.call_tool("memory_clear_browsing", {})).isError
+        assert list(await _rows(session)) == ["My favorite shop is arc.example."]
+    for name in ("raw.json", "canonical.json"):
+        content = (tmp_path / name).read_text()
+        assert "Salt wheel" not in content and "separate" not in content
+    canonical = load_stores(tmp_path)[1]
+    assert set(canonical.pending_consolidation_ids) <= {r.id for r in canonical.records}
+
+
+async def test_retry_after_only_raw_was_erased_preserves_seal(tmp_path, monkeypatch):
+    async with mcp_client(backend="milamem", storage=tmp_path) as session:
+        await _visit(session, "reef.example", "Opened Pearl on reef.example.")
+    [item] = exchange.export_bundle(tmp_path)["memories"]
+    request = {"identifier": item["identifier"], "reason": "user_request"}
+    assert OmpRuntime(tmp_path, None).forget(request)["receipt"]["outcome"] == "forgotten"
+    before = exchange.export_bundle(tmp_path)["tombstones"]
+    assert before
+    listed = MemoryList(tmp_path)
+
+    def fail(*args):
+        raise OSError("interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(exchange, "save_canonical_store", fail)
+        with pytest.raises(OSError):
+            listed.clear_browsing(None, False, lambda: None)
+    assert not load_stores(tmp_path)[0].records
+    assert listed.clear_browsing(None, False, lambda: None) == {"removed": 1}
+    assert "Pearl" not in (tmp_path / "canonical.json").read_text()
+    assert exchange.export_bundle(tmp_path)["tombstones"] == before
