@@ -226,6 +226,33 @@ def test_the_message_a_memory_came_from_doesnt_bring_the_old_words_back(two_fact
     assert "vegetarian" in recalled and "Biscuit" not in recalled
 
 
+def test_same_words_typed_in_chat_are_not_a_settings_receipt(tmp_path):
+    memory = _memory(tmp_path)
+    _retain(memory, forgotten.LIST_REQUEST)
+    hits = _handle_recall(memory, {'query': 'memory', 'top_k': 10})['memories']
+    assert [h['content'] for h in hits] == [forgotten.LIST_REQUEST]
+
+
+def test_settings_requests_do_not_fill_the_recall_limit(tmp_path):
+    memory, listed = _memory(tmp_path), MemoryList(tmp_path)
+    facts = ['My family lives in Leith.', 'I play the cello.', 'I have a dog.', 'I like tea.']
+    errands = [f'I need to pick up parcel number {i}.' for i in range(12)]
+    for minute, text in enumerate(facts + errands):
+        _retain(memory, text, minute)
+
+    def hits(query):
+        return _handle_recall(_memory(tmp_path), {'query': query, 'top_k': 10})['memories']
+
+    questions = ['What do you remember about me?', 'What memories do you have of my family?']
+    before = [[hit['content'] for hit in hits(query) if hit['content'] in facts] for query in questions]
+    assert any(before)
+    for text in errands:
+        assert listed.forget(_id(listed, text))['forgotten']
+    for query, expected in zip(questions, before, strict=True):
+        found = hits(query)
+        assert [hit['content'] for hit in found if not hit.get('forgotten')] == expected
+
+
 def test_forget_only_the_selected_memory_after_restart(two_facts, tmp_path):
     _, listed = two_facts
     name, diet = "The user's dog is called Biscuit.", "The user is vegetarian."
@@ -240,7 +267,8 @@ def test_forget_only_the_selected_memory_after_restart(two_facts, tmp_path):
     assert request.content == "The user asked to forget a memory in Settings."
     hits = _handle_recall(_memory(tmp_path), {"query": "dog", "top_k": 10})["memories"]
     assert [h["content"] for h in hits if h.get("forgotten")] == [name]
-    assert [h["content"] for h in hits if h.get("matched_forget")] == [request.content]
+    assert request.metadata[forgotten.MATCHED_FORGET] is True
+    assert all(h['content'] != request.content for h in hits)
     assert [h["content"] for h in hits if not h.get("forgotten") and not h.get("matched_forget")] == [diet]
 
 
@@ -413,7 +441,7 @@ def test_an_edit_and_a_forget_survive_a_backup(tmp_path):
     assert _contents(copy) == ["I live in Fife."]
     assert forgotten.is_marked(_records(there)["My dog is called Biscuit."])
     hits = _handle_recall(_memory(there), {"query": "dog", "top_k": 10})["memories"]
-    assert any(h["content"] == "The user asked to forget a memory in Settings." for h in hits)
+    assert all(h['content'] != forgotten.LIST_REQUEST for h in hits)
     assert all("Biscuit" not in h["content"] for h in hits if not h.get("forgotten"))
     # Undone there, a copy of the copy has no mark either.
     copy.restore(_records(there)["My dog is called Biscuit."].id)
@@ -451,10 +479,7 @@ def test_a_message_isnt_repeated_beside_what_wasnt_forgotten(two_facts):
     listed.forget(dog)
     # Nor beside the forgotten one: it says other things too, and only "forgotten"
     # would be there to say which of them that's about.
-    assert sources() == {
-        diet: (False, False), name: (False, True),
-        "The user asked to forget a memory in Settings.": (False, False),
-    }
+    assert sources() == {diet: (False, False), name: (False, True)}
     listed.restore(dog)
     assert sources() == {diet: (True, False), name: (True, False)}
 

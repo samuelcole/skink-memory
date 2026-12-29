@@ -101,11 +101,11 @@ def test_request_about_a_fact_already_forgotten_in_the_list(memory: Memory) -> N
     request.metadata["skink/provenance"]["at"] = "2026-11-01T12:00:00Z"
     memory.engine._save_canonical_store(store)
     memory.say(FORGET_JULIE)
-    assert memory.recalled() == {PARTY: True, FORGET_JULIE: False, LIST_REQUEST: False}
-    assert matched(memory) == {FORGET_JULIE, LIST_REQUEST}
+    assert memory.recalled() == {PARTY: True, FORGET_JULIE: False}
+    assert matched(memory) == {FORGET_JULIE}
     memory.say(PARTY)
     assert memory.recalled()[PARTY] is False
-    assert matched(memory) == {FORGET_JULIE, LIST_REQUEST}
+    assert matched(memory) == {FORGET_JULIE}
 
 
 def test_only_a_request_that_marked_a_fact_stays_out_after_restatement(memory: Memory) -> None:
@@ -271,8 +271,8 @@ def test_request_repeats_a_fact_already_forgotten_in_the_list(memory: Memory, wr
     listed = MemoryList(memory.folder)
     assert listed.forget(listed.list()["memories"][0]["id"])["forgotten"]
     memory.say("Forget that I'm in debt.")
-    assert memory.recalled() == {DEBT: True, FORGET_DEBT: False, LIST_REQUEST: False}
-    assert matched(memory) == {FORGET_DEBT, LIST_REQUEST}
+    assert memory.recalled() == {DEBT: True, FORGET_DEBT: False}
+    assert matched(memory) == {FORGET_DEBT}
 
 
 @pytest.mark.parametrize("before", [[], ["I'm in debt."]])
@@ -435,7 +435,7 @@ def test_late_request_that_missed_stays_unmatched_after_a_list_mark(memory: Memo
     listed = MemoryList(memory.folder)
     job = next(m for m in listed.list()["memories"] if m["content"] == JOB)
     assert listed.forget(job["id"])["forgotten"]
-    assert matched(memory) == {LIST_REQUEST}
+    assert matched(memory) == set()
 
 
 def test_a_late_message_brings_nothing_back(memory: Memory, late) -> None:

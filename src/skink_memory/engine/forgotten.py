@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 FORGOTTEN_META_KEY = "skink/forgotten"
 # On the request, not its target. Stays true when the fact is said again.
 MATCHED_FORGET = "skink/matched_forget"
+LIST_REQUEST = "The user asked to forget a memory in Settings."
 # {"at": when the person took that back, ISO 8601}
 RESTORED_META_KEY = "skink/restored"
 
@@ -91,9 +92,22 @@ def is_request(record: CanonicalMemoryRecord) -> bool:
     return not isinstance(claimed, dict) or claimed.get("source") not in ("observed", "inferred", "conversation")
 
 
+def _list_receipt(record: CanonicalMemoryRecord) -> bool:
+    if record.content != LIST_REQUEST:
+        return False
+    metadata = record.metadata
+    original = (metadata.get("skink/omp") or {}).get("object") or {}
+    return any(isinstance(source, dict) and source.get("chat_id") == "memory-list"
+               for source in (metadata.get("skink/provenance"), original.get("skink.provenance")))
+
+
 def for_recall(records: list[CanonicalMemoryRecord]) -> list[CanonicalMemoryRecord]:
     """Older requests lack the outcome. Only infer it from a still-marked
     fact they link to, even if that fact isn't eligible for this model."""
+    # Settings records the same receipt for every mark. It names nothing
+    # to guard, and ten such receipts can fill a whole page before ranking
+    # reaches a useful fact. Keep typed requests, even with the same words.
+    records = [r for r in records if not _list_receipt(r)]
     marked = {r.id for r in records if is_marked(r) and not is_request(r)}
     if not marked:
         return records

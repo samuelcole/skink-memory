@@ -25,7 +25,7 @@ from skink_memory.provenance import PROVENANCE_META_KEY
 
 LIST_LIMIT_DEFAULT = 50
 LIST_LIMIT_MAX = 100
-LIST_REQUEST = "The user asked to forget a memory in Settings."
+LIST_REQUEST = forgotten.LIST_REQUEST
 # What an edit keeps of a memory's descriptive fields. The others, a title or a
 # tag for example, are free text that can repeat the old words, so they go too.
 KEPT_FIELDS = ("media_type", "valid_from", "valid_until")
