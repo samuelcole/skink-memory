@@ -356,9 +356,14 @@ def _meet_what_came_since(
     # no model is shown it, so its likeness has to do. For the rest the request
     # was just asked about: likeness would hide "Karla" for "Karl". Unless it
     # was forgotten from the list, or deleted, after that request.
+    # What this message itself asked to forget isn't forgotten since, either.
     answered: dict[str, float] = {}
-    for request in requests:
-        if request.status == "active":
+    for request in canonical_store.records:
+        if (
+            request.status == "active"
+            and forgotten.is_request(request)
+            and said_at(request.metadata) >= typed
+        ):
             for record_id in request.metadata.get(same_thing.NEWS_ABOUT_META_KEY) or ():
                 asked = said_at(request.metadata)
                 answered[record_id] = max(asked, answered.get(record_id, asked))
@@ -812,9 +817,15 @@ class RetainLifecycle:
         if checked:
             # And it has been checked now. Its old message hasn't.
             judged_as = {_normalized_text(memory): memory for memory in memories}
+            said = said_at(raw_record.metadata)
             for position, record in enumerate(canonical_store.records):
                 words = judged_as.get(_normalized_text(record.content))
                 if record.id in repeated_ids & unchecked and words is not None:
+                    # Capitals can make it another address, so an older message
+                    # doesn't change the words said since. It's still one the
+                    # memory came from, to be left out if that is forgotten.
+                    if float("-inf") < said < forgotten.stands_since(record):
+                        words = record.content
                     metadata = {**record.metadata, CHECKED_META_KEY: True}
                     metadata.pop(DERIVED_FROM_META_KEY, None)
                     if facts:
@@ -856,6 +867,7 @@ class RetainLifecycle:
                 if not requests[index] and words.strip() in blocked
             }
             restored = set(forgotten.clear(canonical_store, since))
+            asked_again: list[CanonicalMemoryRecord] = []
             for position, record in enumerate(canonical_store.records):
                 said, before = said_at(raw_record.metadata), said_at(record.metadata)
                 # The same time: a request kept before a model could judge it.
@@ -869,19 +881,20 @@ class RetainLifecycle:
                     )
                     said_again = True
                     if record.id in repeated_ids and forgotten.is_request(record):
-                        # Asked again: also about what was said since.
-                        index = next(
-                            i for i, m in enumerate(memories) if runtime._is_duplicate(m, [record])
-                        )
-                        model_answers = self._link_news(
-                            runtime,
-                            canonical_store,
-                            record,
-                            ask_about(index, shown_with(index), []),
-                            ask=model_answers,
-                            sequence=raw_record.sequence,
-                        )
-                        _mark_forgotten(canonical_store, record.id, raw_record.sequence)
+                        asked_again.append(record)
+            # Asked again: also about what was said since. Only now that all this
+            # message says again has its time: that isn't what it asks to forget.
+            for record in asked_again:
+                index = next(i for i, m in enumerate(memories) if runtime._is_duplicate(m, [record]))
+                model_answers = self._link_news(
+                    runtime,
+                    canonical_store,
+                    record,
+                    ask_about(index, shown_with(index), []),
+                    ask=model_answers,
+                    sequence=raw_record.sequence,
+                )
+                _mark_forgotten(canonical_store, record.id, raw_record.sequence)
             # Nothing was compared with it while it was forgotten, so a request
             # typed since can be about it too, without being linked to it.
             newer = _newer(canonical_store, raw_record.metadata) if LATE.get() else []

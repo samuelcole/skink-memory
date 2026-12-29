@@ -18,7 +18,7 @@ import pytest
 from skink_memory.engine import consolidation, forgotten, same_thing
 from skink_memory.engine.consolidation import ConsolidationVerdict
 from skink_memory.engine.design.retain import lifecycle as retain_lifecycle
-from skink_memory.engine.keep import CHECKED_META_KEY, CHECKED_ONLY, KeepJudgeConfig
+from skink_memory.engine.keep import CHECKED_META_KEY, CHECKED_ONLY, DERIVED_FROM_META_KEY, KeepJudgeConfig
 from skink_memory.engine.same_thing import NEWS_ABOUT_META_KEY
 from skink_memory.memory_list import MemoryList
 
@@ -625,3 +625,72 @@ def test_a_late_longer_name_stays_hidden_when_the_request_was_deleted(memory: Me
     memory.engine._save_canonical_store(store)
     late(1, "My dentist is Ann Smith", [SMITH])
     assert memory.recalled() == {SMITH: True}
+
+
+@pytest.mark.parametrize("more", [["The user plays the cello."], []])
+def test_an_older_message_does_not_rewrite_a_newer_address(memory: Memory, late, more) -> None:
+    """Capitals can make it another page. The newer one hasn't been checked yet."""
+    upper, lower = (f"The user's project page is https://example.org/{page}." for page in ("Docs", "docs"))
+    memory.day = 2
+    memory.say(upper)
+    before = one(memory, upper)
+    late(2, "An older message", [lower, *more])
+    assert sorted(memory.recalled()) == sorted([upper, *more])
+    after = one(memory, upper)
+    assert after["metadata"]["skink/provenance"] == before["metadata"]["skink/provenance"]
+    if more:  # forgetting the address leaves this message out, too
+        assert after["metadata"][DERIVED_FROM_META_KEY] == {"content": "An older message"}
+
+
+def test_a_newer_message_still_corrects_an_unchecked_address(memory: Memory, late) -> None:
+    upper, lower = (f"The user's project page is https://example.org/{page}." for page in ("Docs", "docs"))
+    memory.say(upper)
+    late(2, "A newer message", [lower], is_late=False)
+    assert list(memory.recalled()) == [lower]
+    assert one(memory, lower)["metadata"][CHECKED_META_KEY] is True
+
+
+OLD_HOME = "The user's address is 5 Elm St."
+NEW_HOME = "The user's new address is 123 Main St."
+FORGET_HOME = "The user asked to forget their address."
+
+
+@pytest.mark.parametrize("request_first", [True, False])
+@pytest.mark.parametrize("since", [False, True])
+def test_asked_again_what_the_message_states_stays(memory: Memory, late, since, request_first) -> None:
+    """Both were there already. What the message states isn't what it asks to forget."""
+    earlier = "Julie moved to Lyon."
+    late(1, "Forget Julie.", [FORGET_JULIE], is_late=False)
+    late(2, "News of Julie", [PARTY, earlier], is_late=False)
+    if since:
+        late(4, "I'm job hunting", [JOB], is_late=False)
+    facts = [FORGET_JULIE, PARTY] if request_first else [PARTY, FORGET_JULIE]
+    late(3, "Forget Julie. Julie is going to Tom's party.", facts, is_late=since)
+    assert memory.recalled() == {PARTY: False, earlier: True, FORGET_JULIE: False} | ({JOB: False} if since else {})
+    assert [r["content"] for r in stored(memory)].count(PARTY) == 1
+    assert one(memory, PARTY)["metadata"]["skink/provenance"]["at"].startswith("2026-11-03")
+
+
+@pytest.mark.parametrize("known", ["neither", "request", "address", "both"])
+@pytest.mark.parametrize("since", [False, True])
+def test_forgetting_an_address_keeps_the_new_one(memory: Memory, late, since, known) -> None:
+    memory.about[FORGET_HOME] = {OLD_HOME, NEW_HOME}
+    late(1, "Hello", [OLD_HOME], is_late=False)
+    if known in ("request", "both"):
+        late(2, "Forget my address", [FORGET_HOME], is_late=False)
+    if known in ("address", "both"):
+        late(3, "I moved", [NEW_HOME], is_late=False)
+    if since:
+        late(5, "I'm job hunting", [JOB], is_late=False)
+    late(4, "Forget my address. My new address is 123 Main St.", [FORGET_HOME, NEW_HOME], is_late=since)
+    assert memory.recalled() == {OLD_HOME: True, NEW_HOME: False, FORGET_HOME: False} | ({JOB: False} if since else {})
+
+
+@pytest.mark.parametrize("since", [False, True])
+def test_asked_again_a_forgotten_one_it_states_comes_back(memory: Memory, late, since) -> None:
+    late(1, "Julie's news", [PARTY], is_late=False)
+    late(2, "Forget Julie.", [FORGET_JULIE], is_late=False)
+    if since:
+        late(4, "I'm job hunting", [JOB], is_late=False)
+    late(3, "Forget Julie. Julie is going to Tom's party.", [PARTY, FORGET_JULIE], is_late=since)
+    assert memory.recalled()[PARTY] is False
