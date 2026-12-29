@@ -208,18 +208,17 @@ def _mark_forgotten(
         return
     about = set(request.metadata.get(same_thing.NEWS_ABOUT_META_KEY) or ())
     about = _not_since(canonical_store, about, request)
-    marked = forgotten.mark(
-        canonical_store,
-        {
-            record.id
-            for record in canonical_store.records
-            if record.id in about and not forgotten.is_request(record)
-        },
-    )
+    # Every active target ends up marked, including ones forgotten earlier
+    # from the list. mark() returns only the ones that changed this time.
+    targets = {
+        r.id for r in canonical_store.records
+        if r.id in about and r.status == "active" and not forgotten.is_request(r)
+    }
+    marked = forgotten.mark(canonical_store, targets)
     # False distinguishes a known miss from an older store. Repeating the
     # request without marking anything new doesn't change its prior outcome.
     if marked or not repeated:
-        request.metadata[forgotten.MATCHED_FORGET] = bool(marked)
+        request.metadata[forgotten.MATCHED_FORGET] = bool(targets)
 
 
 def _mark_repeated(
@@ -231,9 +230,12 @@ def _mark_repeated(
     if not repeats:
         return False
     records = canonical_store.records
-    matches = [(r.id, m) for r in records for fact, m in repeats if runtime._is_duplicate(fact, [r])]
-    marked = set(forgotten.mark(canonical_store, {key for key, _ in matches}))
-    requests = {m for key, m in matches if key in marked}
+    matches = [
+        (r.id, m) for r in records if r.status == "active"
+        for fact, m in repeats if runtime._is_duplicate(fact, [r])
+    ]
+    marked = forgotten.mark(canonical_store, {key for key, _ in matches})
+    requests = {m for _, m in matches}
     for record in records:
         if record.status != "active" or not typed_by_user(record.metadata):
             continue

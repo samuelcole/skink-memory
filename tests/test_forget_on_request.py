@@ -91,6 +91,18 @@ def matched(memory: Memory) -> set[str]:
     return {hit["content"] for hit in hits if hit.get("matched_forget") is True}
 
 
+def test_request_about_a_fact_already_forgotten_in_the_list(memory: Memory) -> None:
+    memory.say(PARTY)
+    listed = MemoryList(memory.folder)
+    assert listed.forget(listed.list()["memories"][0]["id"])["forgotten"]
+    memory.say(FORGET_JULIE)
+    assert memory.recalled() == {PARTY: True, FORGET_JULIE: False}
+    assert matched(memory) == {FORGET_JULIE}
+    memory.say(PARTY)
+    assert memory.recalled()[PARTY] is False
+    assert matched(memory) == {FORGET_JULIE}
+
+
 def test_only_a_request_that_marked_a_fact_stays_out_after_restatement(memory: Memory) -> None:
     memory.say(JOB, FORGET_JOB, FORGET_JULIE)
     assert matched(memory) == {FORGET_JOB}  # Julie has no match: keep the warning
@@ -246,6 +258,16 @@ def written(memory: Memory, monkeypatch: pytest.MonkeyPatch) -> dict[str, list[s
     )
     memory.engine._retain_lifecycle.keep_judge = KeepJudgeConfig(enabled=True)
     return facts
+
+
+def test_request_repeats_a_fact_already_forgotten_in_the_list(memory: Memory, written) -> None:
+    written.update({"I'm in debt.": [DEBT], "Forget that I'm in debt.": [DEBT]})
+    memory.say("I'm in debt.")
+    listed = MemoryList(memory.folder)
+    assert listed.forget(listed.list()["memories"][0]["id"])["forgotten"]
+    memory.say("Forget that I'm in debt.")
+    assert memory.recalled() == {DEBT: True, FORGET_DEBT: False}
+    assert matched(memory) == {FORGET_DEBT}
 
 
 @pytest.mark.parametrize("before", [[], ["I'm in debt."]])
