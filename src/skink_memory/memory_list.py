@@ -108,11 +108,21 @@ class MemoryList:
         file independently so a retry finishes an interrupted two-file save."""
         def matches(record) -> bool:
             provenance = record.metadata.get(PROVENANCE_META_KEY)
+            if isinstance(provenance, dict) and provenance.get("source") == "import":
+                # The original source can identify a visit for removal, never
+                # grant it the local app's permission for online recall.
+                imported = record.metadata.get(exchange.OMP_META_KEY) or {}
+                provenance = (imported.get("object") or {}).get("skink.provenance")
             if not isinstance(provenance, dict) or provenance.get("source") not in ("observed", "inferred"):
                 return False
             if host is None:
                 return True
-            site = urlsplit(provenance["site"])
+            if not isinstance(provenance.get("site"), str):
+                return False
+            try:
+                site = urlsplit(provenance["site"])
+            except ValueError:
+                return False
             if not under:
                 return site.netloc.lower() == host.lower()
             name = (site.hostname or "").rstrip(".")

@@ -107,6 +107,9 @@ async def test_only_new_app_observations_are_eligible_for_online_recall(tmp_path
     async with mcp_client(backend="milamem", storage=other) as session:
         assert len(await _rows(session)) == 3
         assert await recalled(True) == []
+        cleared = await session.call_tool("memory_clear_browsing", {})
+        assert not cleared.isError and not await _rows(session)
+        assert not any(b"coral observation" in f.read_bytes() for f in other.rglob("*") if f.is_file())
 
 
 async def test_retry_after_only_raw_was_erased_preserves_seal(tmp_path, monkeypatch):

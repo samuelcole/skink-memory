@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any
 
 import anyio
@@ -266,12 +267,12 @@ def build_server(
     # readers only for history removal, never for an ordinary model-backed save.
     recalls = anyio.Lock()
 
-    async def write(operation):
+    async def write(operation, *, drain_recalls=False):
         # Shielded: a client that gives up on a write still gets it done, so a
         # retain queued behind one waiting on the model isn't lost.
         try:
             with anyio.CancelScope(shield=True):
-                async with writes:
+                async with writes, (recalls if drain_recalls else nullcontext()):
                     return await anyio.to_thread.run_sync(lambda: (turns.settle(), operation())[1])
         finally:
             await anyio.lowlevel.checkpoint()  # see _in_thread
@@ -373,10 +374,12 @@ def build_server(
         if name == "memory_clear_browsing":
             if "under" in arguments and "host" not in arguments:
                 return _error("A domain is required for under.")
-            async with recalls:
-                return await write(lambda: listed.clear_browsing(
+            return await write(
+                lambda: listed.clear_browsing(
                     arguments.get("host"), arguments.get("under", False), memory.clear_embedding_cache
-                ))
+                ),
+                drain_recalls=True,
+            )
         if name == "memory_forget":
             return await write(lambda: listed.forget(arguments["id"]))
         if name == "memory_restore":
