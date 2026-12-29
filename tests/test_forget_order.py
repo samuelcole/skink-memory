@@ -275,6 +275,24 @@ async def test_records_from_one_import_are_not_one_message(tmp_path, marked_befo
             assert await _listed(session) == []
 
 
+@pytest.mark.parametrize('hours, shown', [(9, False), (6, False), (2, True)])
+@pytest.mark.parametrize('imported', [False, True])
+async def test_an_imported_request_counts_from_when_it_was_typed(tmp_path, imported, hours, shown):
+    """What's forgotten keeps the time of the first request. Only the second one
+    itself tells that the fact was asked to be forgotten again."""
+    async with mcp_client(backend='milamem', storage=tmp_path / 'a') as session:
+        for content, ago in [(KARL, 10), ('Forget Karl.', 8), ('Forget Karl.', 4)]:
+            await session.call_tool('retain', {'content': content}, meta=_ago(ago))
+        assert KARL not in await _listed(session)
+    late, store = _ago(hours), tmp_path / 'a'
+    if imported:
+        import_bundle(export_bundle(store), tmp_path / 'b')
+        store = tmp_path / 'b'
+    async with mcp_client(backend='milamem', storage=store) as session:
+        await session.call_tool('retain', {'content': KARL}, meta=late)
+        assert (KARL in await _listed(session)) == shown
+
+
 async def test_what_else_an_older_message_says_is_still_checked(tmp_path):
     both = f'{JULIE} {CELLO}'
     async with mcp_client(backend='milamem', storage=tmp_path) as session:

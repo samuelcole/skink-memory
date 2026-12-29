@@ -192,11 +192,12 @@ def _said_since_forgotten(
     for request in canonical_store.records:
         if not forgotten.is_request(request):
             continue
-        # An imported one is dated when it was imported, not when it was typed.
-        # What it hid has a mark with a time of its own.
-        if (request.metadata.get("skink/provenance") or {}).get("source") == "import":
-            continue
         at = said_at(request.metadata)
+        if (request.metadata.get("skink/provenance") or {}).get("source") == "import":
+            # That's when it was imported. It brings along when it was typed.
+            arrived = (request.metadata.get("skink/omp") or {}).get("object") or {}
+            typed = parse_temporal_timestamp(arrived.get("created_at"))
+            at = typed.timestamp() if typed is not None else at
         # A request in other words cannot be compared with already hidden
         # facts. Require a newer statement even if the request was unrelated.
         if at >= said:
