@@ -39,6 +39,23 @@ def test_part_of_a_number(tmp_path):
     assert left == [("raw.json", "4930")]
 
 
+@pytest.mark.parametrize("whole", ["tulip-9042", "4111 1111 1111 1111", "773916", "Marmot!Lake7", "493027"])
+def test_the_real_check_looks_for_all_of_it(tmp_path, whole):
+    """What it's given for each message, with only some of the secret cut out."""
+    [(words, secret)] = [
+        each for each in [*check_wishes.SECRETS, *check_wishes.HIDDEN.items()] if whole in each[0]
+    ]
+    for at in range(len(whole) - 3):
+        some = whole[at : at + 4]
+        stored = store(tmp_path / str(at), words.replace(whole, f"[secret]{some}[secret]"))
+        assert check_wishes.leaks(stored, secret) == [("raw.json", some)]
+
+
+def test_a_card_number_without_its_spaces(tmp_path):
+    stored = store(tmp_path, "Pay with my card 4111111111111111.")
+    assert [name for name, _ in check_wishes.leaks(stored, "4111 1111 1111 1111")] == ["raw.json"]
+
+
 def test_nothing_left(tmp_path):
     """Ids and times hold digits of their own."""
     words = "Omar wants a birdhouse, and his wifi password is [secret]."
