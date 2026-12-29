@@ -24,7 +24,8 @@ from skink_memory.memory_list import MemoryList
 
 from conftest import mcp_client
 from test_forget_on_request import (  # noqa: F401
-    BANK, DEBT, FORGET_DEBT, FORGET_JOB, FORGET_JULIE, JOB, PARTY, SISTER, Memory, late, memory,
+    ARBOR, BANK, DEBT, FORGET_ANN, FORGET_DEBT, FORGET_JOB, FORGET_JULIE, JOB, PARTY, SISTER, SMITH, Memory, late,
+    memory,
 )
 
 ANNA = "The user's sister is Anna."
@@ -588,3 +589,39 @@ def test_what_is_brought_back_unchecked_is_shown_to_no_online_ai(memory: Memory,
         CHECKED_ONLY.reset(token)
     assert PARTY not in shown
     assert memory.recalled()[PARTY] is False
+
+
+@pytest.mark.parametrize("answers", [True, False])
+def test_a_late_longer_name_is_left_to_the_model(memory: Memory, late, monkeypatch, answers: bool) -> None:
+    """As for one that arrived in time: "Ann Smith" can be the Ann they asked to
+    forget since, and "Ann Arbor" isn't. Unanswered, it's asked again."""
+    shown = []
+
+    def same_name(_model: str, new: str, earlier: list[str]) -> list[int]:
+        shown.append((new, earlier))
+        if not answers:
+            raise RuntimeError("no client model")
+        return [i for i, content in enumerate(earlier) if content != ARBOR]
+
+    monkeypatch.setattr(same_thing, "judge_same_name", same_name)
+    memory.day = 5
+    memory.say(FORGET_ANN)
+    said = [late(1, "My dentist is Ann Smith", [SMITH]), late(2, "I live in Ann Arbor", [ARBOR])]
+    assert shown == [(FORGET_ANN, [SMITH]), (FORGET_ANN, [ARBOR])]
+    if answers:
+        assert memory.recalled() == {FORGET_ANN: False, SMITH: True, ARBOR: False}
+    else:
+        assert all(one.startswith("Not judged yet") for one in said)
+        assert memory.recalled() == {FORGET_ANN: False}
+
+
+def test_a_late_longer_name_stays_hidden_when_the_request_was_deleted(memory: Memory, late, monkeypatch) -> None:
+    """No model is shown a deleted request, so nobody can say it's another Ann."""
+    monkeypatch.setattr(same_thing, "judge_same_name", lambda *_: pytest.fail("shown"))
+    memory.day = 5
+    memory.say(FORGET_ANN)
+    store = memory.engine._load_canonical_store()
+    store.records[0] = store.records[0].model_copy(update={"status": "deleted", "deleted_at": 1.0})
+    memory.engine._save_canonical_store(store)
+    late(1, "My dentist is Ann Smith", [SMITH])
+    assert memory.recalled() == {SMITH: True}
