@@ -9,6 +9,7 @@ from ...keep import (
     CHECKED_META_KEY,
     CHECKED_ONLY,
     LATE,
+    SAVING,
     CUT,
     DERIVED_FROM_META_KEY,
     KeepJudgeConfig,
@@ -150,6 +151,11 @@ def _said_in(one: dict[str, Any], other: dict[str, Any]) -> bool:
 
 def _same_message(one: CanonicalMemoryRecord, other: CanonicalMemoryRecord) -> bool:
     return one.sequence == other.sequence or _said_in(one.metadata, other.metadata)
+
+
+def _about_to_save(raw_id: str, canonical_last: bool, message: str) -> None:
+    if (noted := SAVING.get()) is not None:
+        noted(raw_id, canonical_last, message)
 
 
 def _not_since(
@@ -678,6 +684,8 @@ class RetainLifecycle:
         )
 
         def raw_only(message: str) -> RetainOutcome:
+            if message != NOT_JUDGED_BUT_FORGOT:  # that one is judged again
+                _about_to_save(raw_record.id, False, message)
             # Raw stays a complete audit trail: nothing is ever erased, but
             # what isn't projected can't be recalled.
             raw_store.records.append(raw_record)
@@ -842,6 +850,7 @@ class RetainLifecycle:
         ]
         if not projected:
             if (typed and _mark_repeated(runtime, canonical_store, memories, raw_record.metadata)) or said_again:
+                # Not noted for the turn's ID yet: done again, this is the same.
                 runtime._save_canonical_store(canonical_store)
             return raw_only(
                 NOT_JUDGED_BUT_FORGOT
@@ -984,11 +993,14 @@ class RetainLifecycle:
         if typed:
             _mark_repeated(runtime, canonical_store, memories, raw_record.metadata)
         raw_store.records.append(raw_record)
+        message = NOT_JUDGED_BUT_FORGOT if unjudged else "Successfully saved to memory."
+        if not unjudged:
+            _about_to_save(raw_record.id, True, message)
         runtime._save_raw_store(raw_store)
         runtime._save_canonical_store(canonical_store)
 
         return RetainOutcome(
-            message=NOT_JUDGED_BUT_FORGOT if unjudged else "Successfully saved to memory.",
+            message=message,
             status="success",
             raw_write_count=1,
             canonical_write_count=len(projected),
