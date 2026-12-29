@@ -536,8 +536,10 @@ def test_and_when_nobody_can_tell_it_stays_forgotten(memory: Memory, late, monke
         raise RuntimeError("no client model")
 
     monkeypatch.setattr(same_thing, "judge_same_thing", no_model)
-    assert late(3, JOB, [JOB]) == retain_lifecycle.NOT_JUDGED
+    # The newer request settles it, whatever it's about, so no model is needed.
+    assert late(3, JOB, [JOB]) == retain_lifecycle.TOO_LATE
     assert json.loads(files(memory)["canonical.json"]) == json.loads(before["canonical.json"])
+    assert memory.recalled()[JOB] is True
 
 
 def test_all_that_a_repeated_message_brings_back_gets_its_time(memory: Memory, late) -> None:
