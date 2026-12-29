@@ -329,6 +329,10 @@ def _knows(facts, about):
 
     async def answer(context, params):
         text = ''.join(message.content.text for message in params.messages)
+        if text.startswith('REQUEST: '):
+            notes = text.split('\nNOTES:\n')[1].splitlines()
+            same = [number for number, line in enumerate(notes, 1) if line.split('. ', 1)[1] in about]
+            return types.CreateMessageResult(role='assistant', content=types.TextContent(type='text', text=json.dumps({'longer_names': [], 'same': same})), model='test')
         if not text.startswith('NEW: '):
             return await keeps(context, params)
         new, earlier = text.split('\nEARLIER:\n')
@@ -344,7 +348,7 @@ def _knows(facts, about):
 @pytest.mark.parametrize('said, in_time, afterwards', [
     ('The user is learning the cello.', True, True),
     ('The bakery on Leith Walk opens at eight.', True, True),
-    # Nothing tells two people of one name apart.
+    # Perhaps another Karl, so the model is asked. Here it says he's the same.
     ('Karl Berg owns a bakery.', False, False),
     # Nobody is named, so only the model can tell. In time it's asked only about
     # what resembles the request.
@@ -361,7 +365,7 @@ async def test_what_a_request_to_forget_hides(tmp_path, said, in_time, afterward
     if it has the name in the request, or if the model says that's about it."""
     shown = afterwards if late else in_time
     facts = {KARL: [KARL], said: [said], 'Forget Karl.': [f'{ASKED}Karl.']}
-    judge = _knows(facts, {KARL, "The user's neighbor owns a bakery."})
+    judge = _knows(facts, {KARL, 'Karl Berg owns a bakery.', "The user's neighbor owns a bakery."})
     async with mcp_client(backend='milamem', storage=tmp_path, llm='client', sampling_callback=judge) as session:
         messages = [('Forget Karl.', 1), (said, 2)] if late else [(said, 2), ('Forget Karl.', 1)]
         for content, hours in [(KARL, 5), *messages]:
