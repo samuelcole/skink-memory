@@ -103,7 +103,9 @@ class MemoryList:
         store.save()
         return {"memory": _view(_find(store, new_id))}
 
-    def forget(self, memory_id: str) -> dict[str, Any]:
+    def forget(
+        self, memory_id: str, reason: str = "", tells_no_secret: Callable[[str], bool] = lambda words: False
+    ) -> dict[str, Any]:
         store = _Store(self.storage_dir)
         record = _find(store, memory_id)
         if record is None or not _shown(store, record):
@@ -120,7 +122,29 @@ class MemoryList:
             PROVENANCE_META_KEY: said, NEWS_ABOUT_META_KEY: [memory_id], forgotten.MATCHED_FORGET: True,
         })
         store.save()
-        return {"forgotten": True}
+        # A slow or interrupted check must never cost the person the mark.
+        reason = " ".join(reason.split())
+        if not reason:
+            return {"forgotten": True}
+        # The reason might repeat the unchecked words.
+        may_ask = CHECKED_META_KEY in record.metadata or not CHECKED_ONLY.get()
+        return {"forgotten": True, "reason_kept": may_ask and self._keep_reason(request_id, reason, tells_no_secret)}
+
+    def _keep_reason(self, request_id: str, reason: str, tells_no_secret: Callable[[str], bool]) -> bool:
+        try:
+            if not tells_no_secret(reason):
+                return False
+            # A restore while the check ran may have retired the request.
+            store = _Store(self.storage_dir)
+            request = _find(store, request_id)
+            if request is None or request.status != "active" or store.sealed(request):
+                return False
+            # Canonical metadata only, never the request text or its raw source.
+            store._replace(request, metadata={**request.metadata, "skink/forget_reason": reason})
+            store.save()
+            return True
+        except Exception:
+            return False
 
     def restore(self, memory_id: str) -> dict[str, Any]:
         store = _Store(self.storage_dir)
