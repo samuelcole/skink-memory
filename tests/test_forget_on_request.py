@@ -7,7 +7,9 @@ again clears the mark. Everyone here is made up, and the models are scripted.
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -360,12 +362,10 @@ def late(memory: Memory, monkeypatch: pytest.MonkeyPatch):
     return say
 
 
-def test_a_late_message_only_forgets(memory: Memory, late) -> None:
+def test_a_late_message_forgets_and_tells(memory: Memory, late) -> None:
     memory.say(JOB, SISTER)
     assert late(1, "My sister's in Porto. Forget my job search.", [SISTER, "The user has a sister.", FORGET_JOB])
-    assert memory.recalled() == {JOB: True, SISTER: False, FORGET_JOB: False}
-    stored = "".join(p.read_text() for p in memory.folder.glob("*.json"))
-    assert "has a sister" not in stored and "My sister's in" not in stored
+    assert memory.recalled() == {JOB: True, SISTER: False, FORGET_JOB: False, "The user has a sister.": False}
 
 
 def test_a_late_message_brings_nothing_back(memory: Memory, late) -> None:
@@ -395,7 +395,11 @@ def test_a_late_request_leaves_what_was_restored_since(memory: Memory, late) -> 
     memory.say(PARTY, FORGET_JULIE)
     listed = MemoryList(memory.folder)
     party = next(r["id"] for r in json.loads((memory.folder / "canonical.json").read_text())["records"] if r["content"] == PARTY)
-    assert listed.restore(party)["memory"]["content"] == PARTY
+    # Put the list action on the same clock as the messages, between days 2 and 3.
+    with patch("skink_memory.engine.forgotten.datetime") as clock:
+        clock.now.return_value = datetime.fromisoformat("2026-11-02T12:00:00Z")
+        clock.fromtimestamp = datetime.fromtimestamp
+        assert listed.restore(party)["memory"]["content"] == PARTY
     late(2, FORGET_JULIE, [FORGET_JULIE])
     assert memory.recalled()[PARTY] is False
     # A new request still counts.
@@ -440,3 +444,41 @@ def test_a_newer_request_sent_late_reaches_what_was_said_between(memory: Memory,
     memory.say(JOB, FORGET_JOB, BANK)
     late(4, FORGET_JOB, [FORGET_JOB])
     assert memory.recalled() == {JOB: True, BANK: True, FORGET_JOB: False}
+
+
+def test_exact_repeat_covers_the_original_messages_fact(
+    memory: Memory, written, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # That "Mary Jane" is the Mary to forget is the model's to say.
+    monkeypatch.setattr(same_thing, "judge_same_name", lambda model, new, earlier: list(range(len(earlier))))
+    request = "The user asked to forget Mary Jane."
+    fact = "Mary Jane plays tennis."
+    written["both"] = [request, fact]
+    written["Forget Mary."] = ["The user asked to forget Mary."]
+    written["Forget Mary Jane."] = [request]
+    written[fact] = [fact]
+    memory.say("both")
+    assert memory.recalled()[fact] is False
+    memory.say("Forget Mary.")
+    assert memory.recalled()[fact] is True
+    memory.day = 3
+    memory.say("Forget Mary Jane.")
+    memory.day = 2  # Another chat delivers day 3 without knowing it is late.
+    memory.say(fact)
+    assert memory.recalled()[fact] is True
+
+
+def test_delayed_message_cannot_reproject_a_forgotten_observation(memory: Memory, written) -> None:
+    fact, other = "Mary Jane plays tennis.", "I like apples."
+    written[fact] = [fact]
+    written["Forget Mary Jane."] = ["The user asked to forget Mary Jane."]
+    written["both"] = [fact, other]
+    memory.say(fact, source="observed")
+    memory.day = 2
+    memory.say("Forget Mary Jane.")
+    assert memory.recalled()[fact] is True
+    memory.day = 1
+    memory.say("both")
+    active = [r for r in memory.engine._load_canonical_store().records if r.status == "active"]
+    assert any(r.content == other for r in active)
+    assert [FORGOTTEN_META_KEY in r.metadata for r in active if r.content == fact] == [True]

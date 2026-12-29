@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
 from .keep import ASKED_TO_FORGET, DERIVED_FROM_META_KEY, typed_by_user
-from .temporal import parse_temporal_timestamp
+from .temporal import parse_temporal_timestamp, said_at
 
 if TYPE_CHECKING:
     from .design.storage_type.canonical_projection import CanonicalMemoryRecord
@@ -30,14 +30,27 @@ def is_marked(record: CanonicalMemoryRecord) -> bool:
     return FORGOTTEN_META_KEY in record.metadata
 
 
-def mark(store: CanonicalMemoryStoreState, ids: Collection[str]) -> list[str]:
-    """Marks the active memories among `ids`. Returns the ones it marked: one
-    that was marked already keeps its time."""
-    at = datetime.now(timezone.utc).isoformat()
+def _now(store: CanonicalMemoryStoreState) -> str:
+    """Never before anything the person said, though the clock was set back."""
+    said = max((said_at(record.metadata) for record in store.records), default=float("-inf"))
+    return _iso(max(datetime.now(timezone.utc).timestamp(), said))
+
+
+def _iso(at: float) -> str:
+    return datetime.fromtimestamp(at, timezone.utc).isoformat()
+
+
+def mark(
+    store: CanonicalMemoryStoreState, ids: Collection[str], *, at: float | None = None
+) -> list[str]:
+    """Marks the active memories among `ids`, as forgotten when the person
+    typed that, `at`, or else now. Returns the ones it marked: one that was
+    marked already keeps its time."""
+    when = _iso(at) if at is not None and at != float("-inf") else _now(store)
     marked = []
     for position, record in enumerate(store.records):
         if record.id in ids and record.status == "active" and not is_marked(record):
-            metadata = {**record.metadata, FORGOTTEN_META_KEY: {"at": at}}
+            metadata = {**record.metadata, FORGOTTEN_META_KEY: {"at": when}}
             store.records[position] = record.model_copy(update={"metadata": metadata})
             marked.append(record.id)
     return marked
@@ -60,7 +73,7 @@ def restore(store: CanonicalMemoryStoreState, memory_id: str) -> bool:
     late must not put it back. Returns whether there was one."""
     if not clear(store, [memory_id]):
         return False
-    at = datetime.now(timezone.utc).isoformat()
+    at = _now(store)
     for position, record in enumerate(store.records):
         if record.id == memory_id:
             metadata = {**record.metadata, RESTORED_META_KEY: {"at": at}}
@@ -72,6 +85,20 @@ def restored_at(record: CanonicalMemoryRecord) -> float:
     """When the person last took back forgetting it; -inf if they never did."""
     parsed = parse_temporal_timestamp((record.metadata.get(RESTORED_META_KEY) or {}).get("at"))
     return parsed.timestamp() if parsed is not None else float("-inf")
+
+
+def stands_since(record: CanonicalMemoryRecord) -> float:
+    """When the person last said it, or took back forgetting it."""
+    return max(said_at(record.metadata), restored_at(record))
+
+
+def gone_at(record: CanonicalMemoryRecord) -> float:
+    """When the person forgot or deleted it; -inf if they didn't."""
+    mark = parse_temporal_timestamp((record.metadata.get(FORGOTTEN_META_KEY) or {}).get("at"))
+    return max(
+        mark.timestamp() if mark is not None else float("-inf"),
+        record.deleted_at if record.deleted_at is not None else float("-inf"),
+    )
 
 
 def is_request(record: CanonicalMemoryRecord) -> bool:
