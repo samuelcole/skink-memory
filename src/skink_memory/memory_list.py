@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,7 @@ from skink_memory.provenance import PROVENANCE_META_KEY
 
 LIST_LIMIT_DEFAULT = 50
 LIST_LIMIT_MAX = 100
+LIST_REQUEST = "The user asked to forget a memory in Settings."
 # What an edit keeps of a memory's descriptive fields. The others, a title or a
 # tag for example, are free text that can repeat the old words, so they go too.
 KEPT_FIELDS = ("media_type", "valid_from", "valid_until")
@@ -107,6 +109,16 @@ class MemoryList:
         if record is None or not _shown(store, record):
             return {"forgotten": False}
         forgotten.mark(store.canonical, [memory_id])
+        # A backup can lose the link and the match flag on import. Never
+        # repeat the person's words in the request itself.
+        said = {
+            "source": "user_turn", "chat_id": "memory-list", "at": datetime.now(timezone.utc).isoformat(),
+            "site": None, "fragment": None,
+        }
+        request_id = uuid.uuid4().hex
+        store.append(request_id, LIST_REQUEST, {
+            PROVENANCE_META_KEY: said, NEWS_ABOUT_META_KEY: [memory_id], forgotten.MATCHED_FORGET: True,
+        })
         store.save()
         return {"forgotten": True}
 
@@ -115,6 +127,12 @@ class MemoryList:
         record = _find(store, memory_id)
         if record is None or store.sealed(record) or not forgotten.restore(store.canonical, memory_id):
             return {"memory": None}
+        # Keep the existing restore API from leaving an active list request.
+        for request in store.canonical.records:
+            if (request.status == "active" and request.content == LIST_REQUEST
+                    and (request.metadata.get(PROVENANCE_META_KEY) or {}).get("chat_id") == "memory-list"
+                    and request.metadata.get(NEWS_ABOUT_META_KEY) == [memory_id]):
+                store.seal(request, datetime.now(timezone.utc).timestamp())
         store.save()
         return {"memory": _view(_find(store, memory_id))}
 

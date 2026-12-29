@@ -17,7 +17,7 @@ from skink_memory.engine.design.retain import lifecycle as retain_lifecycle
 from skink_memory.engine.forgotten import FORGOTTEN_META_KEY
 from skink_memory.engine.keep import LATE, KeepJudgeConfig, KeepVerdict, RulesVerdict
 from skink_memory.engine.milamem import MilaMemConfig, MilaMemMemorySystem
-from skink_memory.memory_list import MemoryList
+from skink_memory.memory_list import LIST_REQUEST, MemoryList
 from skink_memory.server import _handle_recall
 
 PARTY = "Julie is going to Tom's party."
@@ -95,12 +95,17 @@ def test_request_about_a_fact_already_forgotten_in_the_list(memory: Memory) -> N
     memory.say(PARTY)
     listed = MemoryList(memory.folder)
     assert listed.forget(listed.list()["memories"][0]["id"])["forgotten"]
+    # Put the list request on the fixture clock too, before the restatement.
+    store = memory.engine._load_canonical_store()
+    [request] = [r for r in store.records if r.content == LIST_REQUEST]
+    request.metadata["skink/provenance"]["at"] = "2026-11-01T12:00:00Z"
+    memory.engine._save_canonical_store(store)
     memory.say(FORGET_JULIE)
-    assert memory.recalled() == {PARTY: True, FORGET_JULIE: False}
-    assert matched(memory) == {FORGET_JULIE}
+    assert memory.recalled() == {PARTY: True, FORGET_JULIE: False, LIST_REQUEST: False}
+    assert matched(memory) == {FORGET_JULIE, LIST_REQUEST}
     memory.say(PARTY)
     assert memory.recalled()[PARTY] is False
-    assert matched(memory) == {FORGET_JULIE}
+    assert matched(memory) == {FORGET_JULIE, LIST_REQUEST}
 
 
 def test_only_a_request_that_marked_a_fact_stays_out_after_restatement(memory: Memory) -> None:
@@ -266,8 +271,8 @@ def test_request_repeats_a_fact_already_forgotten_in_the_list(memory: Memory, wr
     listed = MemoryList(memory.folder)
     assert listed.forget(listed.list()["memories"][0]["id"])["forgotten"]
     memory.say("Forget that I'm in debt.")
-    assert memory.recalled() == {DEBT: True, FORGET_DEBT: False}
-    assert matched(memory) == {FORGET_DEBT}
+    assert memory.recalled() == {DEBT: True, FORGET_DEBT: False, LIST_REQUEST: False}
+    assert matched(memory) == {FORGET_DEBT, LIST_REQUEST}
 
 
 @pytest.mark.parametrize("before", [[], ["I'm in debt."]])
@@ -430,7 +435,7 @@ def test_late_request_that_missed_stays_unmatched_after_a_list_mark(memory: Memo
     listed = MemoryList(memory.folder)
     job = next(m for m in listed.list()["memories"] if m["content"] == JOB)
     assert listed.forget(job["id"])["forgotten"]
-    assert not matched(memory)
+    assert matched(memory) == {LIST_REQUEST}
 
 
 def test_a_late_message_brings_nothing_back(memory: Memory, late) -> None:

@@ -226,6 +226,24 @@ def test_the_message_a_memory_came_from_doesnt_bring_the_old_words_back(two_fact
     assert "vegetarian" in recalled and "Biscuit" not in recalled
 
 
+def test_forget_only_the_selected_memory_after_restart(two_facts, tmp_path):
+    _, listed = two_facts
+    name, diet = "The user's dog is called Biscuit.", "The user is vegetarian."
+    dog = _id(listed, name)
+    assert listed.forget(dog) == {"forgotten": True}
+    reopened = MemoryList(tmp_path)
+    assert _contents(reopened) == [diet]
+    assert reopened.list(query="Biscuit")["total"] == 0
+    assert reopened.forget(dog) == {"forgotten": False}
+    [request] = [r for r in _records(tmp_path).values() if forgotten.is_request(r)]
+    assert request.metadata["skink/news_about"] == [dog]
+    assert request.content == "The user asked to forget a memory in Settings."
+    hits = _handle_recall(_memory(tmp_path), {"query": "dog", "top_k": 10})["memories"]
+    assert [h["content"] for h in hits if h.get("forgotten")] == [name]
+    assert [h["content"] for h in hits if h.get("matched_forget")] == [request.content]
+    assert [h["content"] for h in hits if not h.get("forgotten") and not h.get("matched_forget")] == [diet]
+
+
 def test_forgetting_and_undoing_lose_nothing(two_facts, tmp_path):
     _, listed = two_facts
     dog = _id(listed, "The user's dog is called Biscuit.")
@@ -233,6 +251,8 @@ def test_forgetting_and_undoing_lose_nothing(two_facts, tmp_path):
     assert listed.forget(dog) == {"forgotten": True}
     # Every other memory is as it was, and this one only gained the mark.
     marked = _records(tmp_path)
+    [request] = set(marked) - set(before)
+    assert forgotten.is_request(marked[request])
     [changed] = [content for content in before if marked[content] != before[content]]
     assert forgotten.is_marked(marked[changed]) and changed == "The user's dog is called Biscuit."
     assert listed.forget(dog) == {"forgotten": False}
@@ -242,6 +262,7 @@ def test_forgetting_and_undoing_lose_nothing(two_facts, tmp_path):
     # And now only that this was taken back, and when.
     after = _records(tmp_path)
     assert after[changed].metadata.pop(forgotten.RESTORED_META_KEY)["at"]
+    assert after.pop(request).status == "deleted"
     assert (after, _queued(tmp_path)) == (before, queued)
     assert listed.restore(dog) == {"memory": None}
 
@@ -313,6 +334,9 @@ def test_an_edit_and_a_forget_survive_a_backup(tmp_path):
     copy = MemoryList(there)
     assert _contents(copy) == ["I live in Fife."]
     assert forgotten.is_marked(_records(there)["My dog is called Biscuit."])
+    hits = _handle_recall(_memory(there), {"query": "dog", "top_k": 10})["memories"]
+    assert any(h["content"] == "The user asked to forget a memory in Settings." for h in hits)
+    assert all("Biscuit" not in h["content"] for h in hits if not h.get("forgotten"))
     # Undone there, a copy of the copy has no mark either.
     copy.restore(_records(there)["My dog is called Biscuit."].id)
     import_bundle(json.loads(json.dumps(export_bundle(there))), again)
@@ -332,7 +356,7 @@ def test_other_clients_are_told_too(tmp_path):
     kept = runtime.remember("I live in Leith.", provenance=_provenance())
     listed.forget(_id(listed, "I live in Leith."))
     for found in (runtime.recall({"query": "Leith"}), runtime.lookup({"identifier": kept["identifier"]})):
-        [result] = found["results"]
+        [result] = [r for r in found["results"] if r["memory"]["body"] != "The user asked to forget a memory in Settings."]
         assert result["memory"]["body"] == "I live in Leith." and "at" in result["memory"]["skink.forgotten"]
 
 
@@ -349,7 +373,10 @@ def test_a_message_isnt_repeated_beside_what_wasnt_forgotten(two_facts):
     listed.forget(dog)
     # Nor beside the forgotten one: it says other things too, and only "forgotten"
     # would be there to say which of them that's about.
-    assert sources() == {diet: (False, False), name: (False, True)}
+    assert sources() == {
+        diet: (False, False), name: (False, True),
+        "The user asked to forget a memory in Settings.": (False, False),
+    }
     listed.restore(dog)
     assert sources() == {diet: (True, False), name: (True, False)}
 
@@ -384,7 +411,9 @@ def test_delete_passes_over_a_forgotten_memory(tmp_path):
     _retain(memory, "My dog is called Biscuit.", 1)
     listed.forget(_id(listed, "I live in Leith."))
     offered = build_active_delete_candidates(load_stores(tmp_path)[1].records)
-    assert [candidate.content for candidate in offered] == ["My dog is called Biscuit."]
+    assert [candidate.content for candidate in offered] == [
+        "My dog is called Biscuit.", "The user asked to forget a memory in Settings.",
+    ]
 
 
 def test_undo_leaves_a_sealed_memory_sealed(tmp_path):
