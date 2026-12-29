@@ -6,6 +6,7 @@ from typing import Any, Literal, NamedTuple, Protocol
 from ... import consolidation, forgotten, same_thing
 from ...keep import (
     ASKED_TO_FORGET,
+    BROWSING_META_KEY,
     CHECKED_META_KEY,
     CHECKED_ONLY,
     LATE,
@@ -433,12 +434,13 @@ class RetainLifecycle:
         # Keep one copy of an identical observation, even outside the normal
         # comparison window. Revisiting cannot undo the person's Forget.
         provenance = metadata.get("skink/provenance") or {}
-        observed = provenance.get("source") == "observed"
+        observed = metadata.get(BROWSING_META_KEY) is True and provenance.get("source") == "observed"
         if observed:
             for record in canonical_store.records:
                 earlier = record.metadata.get("skink/provenance") or {}
                 if (
                     record.status == "active"
+                    and record.metadata.get(BROWSING_META_KEY) is True
                     and earlier.get("source") == "observed"
                     and earlier.get("site") == provenance.get("site")
                     and record.content == content

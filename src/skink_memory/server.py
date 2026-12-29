@@ -21,6 +21,8 @@ from skink_memory.engine.design.retain.lifecycle import (
 )
 from skink_memory.engine.heams_api.base import FAILED_TO_RETAIN, StoreUnreadable
 from skink_memory.engine.keep import (
+    BROWSING_META_KEY,
+    RECALL_BROWSING,
     CHECKED_META_KEY,
     CHECKED_ONLY,
     LATE,
@@ -291,6 +293,9 @@ def build_server(
         if client_model is not None:
             client_model.bind(server.request_context.session)
         # Each call runs in a copy of this context, so it's set for this one alone.
+        meta = server.request_context.meta
+        browsing = meta is not None and (meta.model_extra or {}).get(BROWSING_META_KEY) is True
+        RECALL_BROWSING.set(name == "recall" and browsing)
         CHECKED_ONLY.set(arguments.get("checked_only") is True)
         LATE.set(arguments.get("late") is True)
         if name == "retain":
@@ -298,6 +303,8 @@ def build_server(
             if reason is not None:
                 return _error(reason)
             metadata = {PROVENANCE_META_KEY: provenance}
+            if browsing and provenance["source"] == "observed":
+                metadata[BROWSING_META_KEY] = True
 
             async def saved(operation) -> str:
                 try:

@@ -9,12 +9,15 @@ from skink_memory.omp_runtime import OmpRuntime
 from skink_memory.omp_exchange import load_stores
 
 
-async def _visit(session, host, text, source="observed"):
+async def _visit(session, host, text, source="observed", *, browsing=None):
     provenance = {
         "source": source, "chat_id": "task", "at": "2026-12-01T10:00:00Z",
         "site": f"https://{host}" if host else None, "fragment": None,
     }
-    reply = await session.call_tool("retain", {"content": text}, meta={"skink/provenance": provenance})
+    meta = {"skink/provenance": provenance}
+    if browsing is True or (browsing is None and source == "observed"):
+        meta["skink/browsing"] = True
+    reply = await session.call_tool("retain", {"content": text}, meta=meta)
     assert reply.structuredContent == {"stored": True}
 
 
@@ -76,6 +79,34 @@ async def test_repeat_and_clear(tmp_path):
             assert b"Salt wheel" not in content and b"separate" not in content, path
     canonical = load_stores(tmp_path)[1]
     assert set(canonical.pending_consolidation_ids) <= {r.id for r in canonical.records}
+
+
+async def test_only_new_app_observations_are_eligible_for_online_recall(tmp_path):
+    async with mcp_client(backend="milamem", storage=tmp_path) as session:
+        await _visit(session, "reef.example", "Old coral observation.", browsing=False)
+        await _visit(session, "reef.example", "New coral observation.")
+        await _visit(session, "reef.example", "A coral guess.", "inferred", browsing=True)
+
+        async def recalled(enabled):
+            reply = await session.call_tool(
+                "recall", {"query": "coral", "top_k": 10, "checked_only": True},
+                meta={"skink/browsing": enabled},
+            )
+            return reply.structuredContent["memories"]
+
+        assert await recalled(False) == []
+        [visit] = await recalled(True)
+        assert visit["content"] == "New coral observation." and "checked" not in visit
+        assert await recalled(False) == []
+        bundle = exchange.export_bundle(tmp_path)
+        assert not (await session.call_tool("memory_clear_browsing", {})).isError
+        assert await recalled(True) == []
+
+    other = tmp_path / "import"
+    exchange.import_bundle(bundle, other)
+    async with mcp_client(backend="milamem", storage=other) as session:
+        assert len(await _rows(session)) == 3
+        assert await recalled(True) == []
 
 
 async def test_retry_after_only_raw_was_erased_preserves_seal(tmp_path, monkeypatch):
