@@ -112,7 +112,8 @@ def _named(new: str, earlier: list[str]) -> list[tuple[int, bool]]:
 
 
 def _beside_a_capital(content: str, match: re.Match[str]) -> bool:
-    before = re.search(r"(\w)[\w'’-]*\.?\s+$", content[: match.start()])
+    # Not across a full stop: "Ann Arbor. Ann likes tea." has Ann on her own.
+    before = re.search(r"(\w)[\w'’-]*\s+$", content[: match.start()])
     after = re.match(r"\s+(\w)", content[match.end() :])
     return any(word is not None and word[1].isupper() for word in (before, after))
 

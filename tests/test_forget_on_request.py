@@ -126,6 +126,23 @@ def test_part_of_a_longer_name_is_left_to_the_model(
     assert shown == [(FORGET_ANN, [ARBOR, SMITH, AUNT])]
 
 
+@pytest.mark.parametrize(
+    "content, alone",
+    [
+        ("The user lives in Ann Arbor. Ann likes tea.", True),
+        ("The user went to Paris. Ann called.", True),
+        ("The user met Ann. She likes tea.", True),
+        ("The user's vet is Dr. Ann.", True),
+        ("The user's vet is Dr. Ann Lee.", False),
+        ("The user's aunt is Mary Ann.", False),
+        ("The user lives in Ann Arbor.", False),
+    ],
+)
+def test_the_end_of_a_sentence_isnt_part_of_a_name(content: str, alone: bool) -> None:
+    assert same_thing.names_who_is_forgotten(FORGET_ANN, [content]) == ([0] if alone else [])
+    assert same_thing.may_name_who_is_forgotten(FORGET_ANN, [content]) == ([] if alone else [0])
+
+
 def test_an_online_model_isnt_shown_an_unchecked_longer_name(
     memory: Memory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
