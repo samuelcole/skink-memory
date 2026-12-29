@@ -58,16 +58,22 @@ async def test_repeat_and_clear(tmp_path):
         await session.call_tool("recall", {"query": "favorite shop"})
         assert "Salt wheel" not in cache.read_text()
         assert (await session.call_tool("memory_restore", {"id": key})).structuredContent == {"memory": None}
+        for name in ("raw.json", "canonical.json", "canonical.embeddings.json"):
+            (tmp_path / f".{name}.1b2c3d4e.tmp").write_text("A separate guess.")
+        other = tmp_path / ".other.json.1b2c3d4e.tmp"
+        other.write_text("not Skink's")
         for _ in range(2):
             assert not (await session.call_tool("memory_clear_browsing", {"host": "arc.example", "under": True})).isError
+        assert list(tmp_path.glob(".*.tmp")) == [other]
         assert set(await _rows(session)) == {"A separate site.", "My favorite shop is arc.example."}
 
     async with mcp_client(backend="milamem", storage=tmp_path) as session:
         assert not (await session.call_tool("memory_clear_browsing", {})).isError
         assert list(await _rows(session)) == ["My favorite shop is arc.example."]
-    for name in ("raw.json", "canonical.json"):
-        content = (tmp_path / name).read_text()
-        assert "Salt wheel" not in content and "separate" not in content
+    for path in tmp_path.rglob("*"):
+        if path.is_file():
+            content = path.read_bytes()
+            assert b"Salt wheel" not in content and b"separate" not in content, path
     canonical = load_stores(tmp_path)[1]
     assert set(canonical.pending_consolidation_ids) <= {r.id for r in canonical.records}
 

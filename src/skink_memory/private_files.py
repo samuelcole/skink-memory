@@ -112,6 +112,16 @@ def tighten_storage(storage: Path) -> None:
         tighten_file(path)
 
 
+def discard_interrupted_writes(storage: Path) -> None:
+    """Called by the sole writer with cache readers drained. Interrupted
+    replacements can still hold words even after a later successful write."""
+    for path in storage.iterdir():
+        temporary = _TEMP.fullmatch(path.name)
+        if temporary and temporary[1] in ("raw.json", "canonical.json", "canonical.embeddings.json"):
+            if stat.S_ISREG(path.lstat().st_mode):
+                path.unlink()
+
+
 def _regular(path: Path) -> bool:
     try:
         return stat.S_ISREG(path.lstat().st_mode)

@@ -21,6 +21,7 @@ from skink_memory.engine.keep import CHECKED_META_KEY, CHECKED_ONLY, DERIVED_FRO
 from skink_memory.engine.same_thing import NEWS_ABOUT_META_KEY
 from skink_memory.engine.temporal import said_at
 from skink_memory.omp_runtime import _Store
+from skink_memory.private_files import discard_interrupted_writes
 from skink_memory.provenance import PROVENANCE_META_KEY
 
 LIST_LIMIT_DEFAULT = 50
@@ -119,6 +120,7 @@ class MemoryList:
             return name == domain or name.endswith("." + domain)
 
         raw, canonical = exchange.load_stores(self.storage_dir)
+        discard_interrupted_writes(self.storage_dir)
         before = len(raw.records)
         raw.records = [r for r in raw.records if not matches(r)]
         removed = {r.id for r in canonical.records if matches(r)}
