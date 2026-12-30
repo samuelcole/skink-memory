@@ -402,6 +402,14 @@ class MilaMemMemorySystem(BaseMemorySystem):
             write_private(Path(path), json.dumps(vectors))
             self._embedding_cache.mark_persisted(revision)
 
+    def _forget_embeddings(self, contents: list[str], kept: list[CanonicalMemoryRecord]) -> None:
+        """Skink: takes the words of a message that isn't saved after all out of
+        the cache, whose keys they are. Words that a memory has too stay."""
+        key = self._entry_cache_key_for(self.config.dedup_strategy.embed_model)
+        for content in set(contents) - {record.content for record in kept}:
+            self._embedding_cache.remove(key(MemoryEntry(content=content)))
+        self._save_embedding_cache()
+
     @staticmethod
     def _entry_cache_key_for(embed_model: str) -> Any:
         # Keyed by model so recall/dedup only share cache entries when

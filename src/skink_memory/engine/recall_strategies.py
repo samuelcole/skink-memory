@@ -186,6 +186,11 @@ class EmbeddingCache:
                 self._revision += 1
             self._vectors[key] = vector
 
+    def remove(self, key: str) -> None:
+        with self._lock:
+            if self._vectors.pop(key, None) is not None:
+                self._revision += 1
+
     def snapshot_if_dirty(self) -> tuple[dict[str, list[float]], int] | None:
         with self._lock:
             if self._revision == self._persisted_revision:
