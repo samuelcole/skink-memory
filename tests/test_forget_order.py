@@ -217,7 +217,7 @@ async def test_a_mark_whose_time_cannot_be_used_stops_nothing_else(tmp_path):
         await session.call_tool('retain', {'content': fact}, meta=_ago(9))
         await _forget(session, fact)
     bundle = export_bundle(tmp_path / 'a')
-    [memory] = bundle['memories']
+    [memory] = [row for row in bundle['memories'] if 'skink.forgotten' in row]
     memory['skink.forgotten'] = {'at': '0001-01-01T00:00:00+01:00'}
     import_bundle(bundle, tmp_path / 'b')
     async with mcp_client(backend='milamem', storage=tmp_path / 'b') as session:

@@ -190,7 +190,7 @@ def _said_since_forgotten(
     Another chat can send an older message after the request to forget, without
     knowing it's late. If that can't be told, the memory stays forgotten."""
     for request in canonical_store.records:
-        if not forgotten.is_request(request):
+        if not forgotten.is_request(request) or forgotten.is_list_receipt(request):
             continue
         at = said_at(request.metadata)
         if (request.metadata.get("skink/provenance") or {}).get("source") == "import":
@@ -340,6 +340,7 @@ def _meet_what_came_since(
         record
         for record in canonical_store.records
         if forgotten.is_request(record)
+        and not forgotten.is_list_receipt(record)
         and said_at(record.metadata) >= typed
         and not same(record)
     ]
@@ -361,7 +362,8 @@ def _meet_what_came_since(
         if about:
             link(request)
             forgot.append(said_at(request.metadata))
-    # What was forgotten from the list, or deleted, has no request to go by, and
+    # A Settings receipt names nothing, so it cannot answer for a late fact.
+    # What was forgotten from the list, or deleted, has no words to go by, and
     # no model is shown it, so its likeness has to do. For the rest the request
     # was just asked about: likeness would hide "Karla" for "Karl". Unless it
     # was forgotten from the list, or deleted, after that request.
@@ -371,6 +373,7 @@ def _meet_what_came_since(
         if (
             request.status == "active"
             and forgotten.is_request(request)
+            and not forgotten.is_list_receipt(request)
             and said_at(request.metadata) >= typed
         ):
             for record_id in request.metadata.get(same_thing.NEWS_ABOUT_META_KEY) or ():
@@ -380,6 +383,7 @@ def _meet_what_came_since(
         record
         for record in canonical_store.records
         if not brought_back
+        and not forgotten.is_list_receipt(record)
         and forgotten.gone_at(record) > answered.get(record.id, float("-inf"))
         and _gone_since(canonical_store, record, typed)
         and not _same_message(record, late)

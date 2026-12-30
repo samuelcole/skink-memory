@@ -318,7 +318,9 @@ def test_a_restored_memory_is_never_replaced_by_a_late_one(memory: Memory, late,
     listed.restore(one(memory, ANNA)["id"])
     late(3, "my sister is Julie", [JULIE])
     assert one(memory, ANNA)["status"] == "active"
-    assert not any(r["metadata"].get(NEWS_ABOUT_META_KEY) for r in stored(memory))
+    # Only the retired Settings receipt still links to the original memory.
+    linked = [r for r in stored(memory) if r["metadata"].get(NEWS_ABOUT_META_KEY)]
+    assert [(r["content"], r["status"]) for r in linked] == [(forgotten.LIST_REQUEST, "deleted")]
 
 
 def test_an_online_ai_is_not_shown_what_is_unchecked(memory: Memory, late, monkeypatch) -> None:

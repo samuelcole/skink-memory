@@ -197,7 +197,11 @@ LIST_TOOLS = [
         {"id": _MEMORY_ID, "content": _bounded_string("content"), "checked_only": _CHECKED_ONLY},
         optional=("checked_only",),
     ),
-    _app_tool("memory_forget", "Forget one memory.", {"id": _MEMORY_ID}),
+    _app_tool(
+        "memory_forget", "Forget one memory with an optional reason.",
+        {"id": _MEMORY_ID, "reason": {"type": "string", "maxLength": 300}, "checked_only": _CHECKED_ONLY},
+        optional=("reason", "checked_only"),
+    ),
     _app_tool("memory_restore", "Take back forgetting one memory.", {"id": _MEMORY_ID}),
 ]
 
@@ -374,7 +378,11 @@ def build_server(
                 did=said_at({PROVENANCE_META_KEY: provenance}),
             )
         if name == "memory_forget":
-            return await write(lambda: listed.forget(arguments["id"]), did=time.time())
+            judge = getattr(memory.config, "keep_judge", KeepJudgeConfig())
+            return await write(
+                lambda: listed.forget(arguments["id"], arguments.get("reason", ""), lambda words: tells_no_secret(words, judge)),
+                did=time.time(),
+            )
         if name == "memory_restore":
             return await write(lambda: listed.restore(arguments["id"]), did=time.time())
         if name.startswith("map_"):
