@@ -411,9 +411,13 @@ class MilaMemMemorySystem(BaseMemorySystem):
     def _forget_embeddings(self, contents: list[str], kept: list[CanonicalMemoryRecord]) -> None:
         """Skink: takes the words of a message that isn't saved after all out of
         the cache, whose keys they are. Words that a memory has too stay."""
-        key = self._entry_cache_key_for(self.config.dedup_strategy.embed_model)
+        models = {self.config.dedup_strategy.embed_model, self.config.recall_strategy.embed_model}
+        retrieval = self.config.delete_strategy.top_k_llm.retrieval_strategy
+        if retrieval is not None:
+            models.add(retrieval.embed_model)
         for content in set(contents) - {record.content for record in kept}:
-            self._embedding_cache.remove(key(MemoryEntry(content=content)))
+            for model in models:
+                self._embedding_cache.remove(self._entry_cache_key_for(model)(MemoryEntry(content=content)))
         self._save_embedding_cache()
 
     @staticmethod

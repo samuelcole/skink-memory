@@ -342,6 +342,11 @@ def build_server(
                     if when.tzinfo is None or not at.startswith(when.date().isoformat() + "T"):
                         return _error("Visit time needs a local date and offset")
                     metadata[VISITS_META_KEY] = [at]
+                    if "skink/frontTitle" in meta.model_extra:
+                        title = meta.model_extra["skink/frontTitle"]
+                        if not isinstance(title, str) or not 1 <= len(title) <= 120 or title != " ".join(title.split()):
+                            return _error("Invalid front-page title")
+                        metadata["skink/frontTitle"] = title
 
             async def saved(operation) -> str:
                 try:
