@@ -72,7 +72,7 @@ from .recall_strategies import (
 )
 from .temporal import parse_temporal_timestamp
 from .forgotten import for_recall
-from .keep import BROWSING_META_KEY, CHECKED_META_KEY, CHECKED_ONLY, RECALL_BROWSING, KeepJudgeConfig
+from .keep import BROWSING_META_KEY, CHECKED_META_KEY, CHECKED_ONLY, RECALL_BROWSING, VISITS_META_KEY, KeepJudgeConfig
 
 STATE_SCHEMA_VERSION = 1
 
@@ -411,9 +411,13 @@ class MilaMemMemorySystem(BaseMemorySystem):
     def _forget_embeddings(self, contents: list[str], kept: list[CanonicalMemoryRecord]) -> None:
         """Skink: takes the words of a message that isn't saved after all out of
         the cache, whose keys they are. Words that a memory has too stay."""
-        key = self._entry_cache_key_for(self.config.dedup_strategy.embed_model)
+        models = {self.config.dedup_strategy.embed_model, self.config.recall_strategy.embed_model}
+        retrieval = self.config.delete_strategy.top_k_llm.retrieval_strategy
+        if retrieval is not None:
+            models.add(retrieval.embed_model)
         for content in set(contents) - {record.content for record in kept}:
-            self._embedding_cache.remove(key(MemoryEntry(content=content)))
+            for model in models:
+                self._embedding_cache.remove(self._entry_cache_key_for(model)(MemoryEntry(content=content)))
         self._save_embedding_cache()
 
     @staticmethod
@@ -545,6 +549,8 @@ class MilaMemMemorySystem(BaseMemorySystem):
             [
                 record
                 for record in for_recall(self._load_canonical_store().records)
+                # A single stay belongs in Settings, not in the model's choices.
+                if VISITS_META_KEY not in record.metadata or len(record.metadata[VISITS_META_KEY]) >= 2
                 # Skink: an online model is given only these.
                 if not CHECKED_ONLY.get() or CHECKED_META_KEY in record.metadata or (
                     RECALL_BROWSING.get()

@@ -18,7 +18,9 @@ from urllib.parse import urlsplit
 
 from skink_memory import omp_exchange as exchange
 from skink_memory.engine import forgotten
-from skink_memory.engine.keep import CHECKED_META_KEY, CHECKED_ONLY, DERIVED_FROM_META_KEY
+from skink_memory.engine.keep import (
+    BROWSING_META_KEY, CHECKED_META_KEY, CHECKED_ONLY, DERIVED_FROM_META_KEY, VISITS_META_KEY,
+)
 from skink_memory.engine.same_thing import NEWS_ABOUT_META_KEY
 from skink_memory.engine.temporal import said_at
 from skink_memory.omp_runtime import _Store
@@ -257,4 +259,8 @@ def _drop_source(store: _Store, record) -> None:
 
 def _view(record) -> dict[str, Any]:
     view = {"id": record.id, "content": record.content, "provenance": record.metadata.get(PROVENANCE_META_KEY)}
+    if record.metadata.get(BROWSING_META_KEY) and (view["provenance"] or {}).get("source") == "observed":
+        view["browsing"] = True
+        if VISITS_META_KEY in record.metadata:
+            view["visits"] = record.metadata[VISITS_META_KEY]
     return {**view, "checked": True} if CHECKED_META_KEY in record.metadata else view

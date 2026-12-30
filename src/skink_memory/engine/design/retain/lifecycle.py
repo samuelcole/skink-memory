@@ -7,6 +7,7 @@ from ... import consolidation, forgotten, same_thing
 from ...keep import (
     ASKED_TO_FORGET,
     BROWSING_META_KEY,
+    VISITS_META_KEY,
     CHECKED_META_KEY,
     CHECKED_ONLY,
     LATE,
@@ -695,16 +696,49 @@ class RetainLifecycle:
         # comparison window. Revisiting cannot undo the person's Forget.
         provenance = metadata.get("skink/provenance") or {}
         observed = metadata.get(BROWSING_META_KEY) is True and provenance.get("source") == "observed"
+        stay = observed and VISITS_META_KEY in metadata
+        # The title belongs only to the canonical view. Don't leave yesterday's
+        # title in the raw event, or use it as the identity of the site.
+        title = None
+        if stay:
+            metadata = metadata.copy()
+            title = metadata.pop("skink/frontTitle", None)
         if observed:
-            for record in canonical_store.records:
+            for index, record in enumerate(canonical_store.records):
                 earlier = record.metadata.get("skink/provenance") or {}
                 if (
                     record.status == "active"
                     and record.metadata.get(BROWSING_META_KEY) is True
                     and earlier.get("source") == "observed"
                     and earlier.get("site") == provenance.get("site")
-                    and record.content == content
+                    and stay == (VISITS_META_KEY in record.metadata)
+                    and (stay or record.content == content)
                 ):
+                    if stay and not forgotten.is_marked(record):
+                        # Keep identity and the original evidence. Only the canonical
+                        # observation accumulates local days; no new raw event.
+                        visits = record.metadata[VISITS_META_KEY]
+                        at = provenance["at"]
+                        days = {value[:10]: value for value in visits}
+                        days.setdefault(at[:10], at)
+                        latest = [days[day] for day in sorted(days)[-30:]]
+                        # A first title can arrive after a subpage visit. Only
+                        # a fresh day's first stay may replace an existing one.
+                        words = record.content
+                        if title and (words == content or at[:10] > visits[-1][:10]):
+                            words = f"{content} {title}"
+                        if latest != visits or words != record.content:
+                            canonical_store.records[index] = record.model_copy(update={
+                                "metadata": {**record.metadata, VISITS_META_KEY: latest}, "content": words,
+                            })
+                            if words != record.content:
+                                runtime._forget_embeddings([record.content], canonical_store.records)
+                            runtime._save_canonical_store(canonical_store)
+                            return RetainOutcome(
+                                message="Updated visit.", status="success", raw_write_count=0,
+                                canonical_write_count=1, stored_raw_count=len(runtime._load_raw_store().records),
+                                stored_canonical_count=len(canonical_store.records),
+                            )
                     return RetainOutcome(
                         message="Already observed.", status="skipped", raw_write_count=0,
                         canonical_write_count=0, stored_raw_count=len(runtime._load_raw_store().records),
@@ -970,6 +1004,8 @@ class RetainLifecycle:
         consolidation_reason: str | None = None
         for index, memory, candidate_result in projected:
             canonical_record = runtime._canonical_projector.project(raw_record)
+            if title:
+                canonical_record = canonical_record.model_copy(update={"content": f"{content} {title}"})
             if facts:
                 canonical_record = canonical_record.model_copy(
                     update={

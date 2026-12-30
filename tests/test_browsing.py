@@ -26,6 +26,83 @@ async def _rows(session):
     return {row["content"]: row["id"] for row in reply.structuredContent["memories"]}
 
 
+async def test_daily_stays(tmp_path):
+    async with mcp_client(backend="milamem", storage=tmp_path) as session:
+        async def stay(at):
+            meta = {"skink/browsing": True, "skink/stay": True, "skink/provenance": {
+                "source": "observed", "chat_id": "task", "at": at,
+                "site": "https://news.example", "fragment": None,
+            }}
+            reply = await session.call_tool("retain", {"content": "Visited news.example."}, meta=meta)
+            assert reply.structuredContent == {"stored": True}
+
+        async def recall():
+            reply = await session.call_tool("recall", {"query": "news.example", "checked_only": True},
+                                            meta={"skink/browsing": True})
+            return reply.structuredContent["memories"]
+
+        await stay("2026-12-01T23:00:00-05:00")
+        key = (await _rows(session))["Visited news.example."]
+        assert not await recall()
+        for day in range(2, 32):
+            await stay(f"2026-12-{day:02}T01:15:00-05:00")
+        await stay("2026-12-31T20:00:00-05:00")
+        [row] = (await session.call_tool("memory_list", {})).structuredContent["memories"]
+        assert row["id"] == key and row["browsing"] and not row.get("checked")
+        assert len(row["visits"]) == 30 and row["visits"][0] == "2026-12-02T01:15:00-05:00"
+        assert row["visits"][-1] == "2026-12-31T01:15:00-05:00"
+        assert len(load_stores(tmp_path)[0].records) == 1
+        [hit] = await recall()
+        assert "30 days" in hit["content"] and "01:15" in hit["content"]
+        await session.call_tool("memory_forget", {"id": key})
+        await stay("2027-01-01T10:00:00Z")
+        assert not await _rows(session)
+        assert (await session.call_tool("memory_restore", {"id": key})).structuredContent["memory"]["visits"] == row["visits"]
+        await session.call_tool("memory_clear_browsing", {})
+        assert not await _rows(session)
+        # The generic Settings Forget receipt is not a visit.
+        for name in ("raw.json", "canonical.json", "canonical.embeddings.json"):
+            stored = (tmp_path / name).read_text()
+            assert "news.example" not in stored and "01:15:00-05:00" not in stored
+
+
+async def test_front_title_belongs_to_the_same_stay(tmp_path):
+    async with mcp_client(backend="milamem", storage=tmp_path) as session:
+        async def stay(host, day, title=None):
+            meta = {"skink/browsing": True, "skink/stay": True, "skink/provenance": {
+                "source": "observed", "chat_id": "task", "at": f"2026-12-{day:02}T11:00:00Z",
+                "site": "https://" + host, "fragment": None,
+            }}
+            if title is not None:
+                meta["skink/frontTitle"] = title
+            return await session.call_tool("retain", {"content": f"Visited {host}."}, meta=meta)
+
+        for title in ("", "two\nlines", "x" * 121, True):
+            assert (await stay("arc.example", 1, title)).isError
+        await stay("arc.example", 1)
+        key = (await _rows(session))["Visited arc.example."]
+        title = "Arc | Breaking News and World Events"
+        await stay("arc.example", 1, title)
+        await stay("arc.example", 1, "A different headline")
+        await stay("arc.example", 2)
+        assert await _rows(session) == {f"Visited arc.example. {title}": key}
+        await session.call_tool("recall", {"query": "world events"})
+        cache = tmp_path / "canonical.embeddings.json"
+        assert title in cache.read_text()
+        await stay("arc.example", 3, "Arc Daily")
+        assert await _rows(session) == {"Visited arc.example. Arc Daily": key}
+        assert title not in cache.read_text() and title not in (tmp_path / "canonical.json").read_text()
+        assert title not in (tmp_path / "raw.json").read_text()
+        await stay("hill.example", 1, "Hill | Mountain walks")
+        assert "Visited hill.example. Hill | Mountain walks" in await _rows(session)
+        await session.call_tool("memory_forget", {"id": key})
+        await stay("arc.example", 4, "A third title")
+        assert len(await _rows(session)) == 1
+        await session.call_tool("memory_clear_browsing", {"host": "arc.example"})
+        assert "Arc Daily" not in (tmp_path / "canonical.json").read_text()
+        assert len(await _rows(session)) == 1
+
+
 async def test_repeat_and_clear(tmp_path):
     calls = []
 
