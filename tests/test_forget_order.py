@@ -2,6 +2,7 @@
 
 import json
 from datetime import UTC, datetime, timedelta
+from unittest.mock import patch
 
 import mcp.types as types
 import pytest
@@ -10,6 +11,7 @@ from conftest import mcp_client
 from test_forget_on_request import FORGET_JOB, JOB
 from test_no_secrets import ASKED, _asks, _said
 
+from skink_memory.memory_list import MemoryList
 from skink_memory.omp_exchange import export_bundle, import_bundle
 
 memory = test_forget_on_request.memory
@@ -38,7 +40,46 @@ def test_repetition_must_be_provably_newer(memory, forgot, repeated, visible):
     assert memory.recalled()[JOB] is not visible
 
 
-@pytest.mark.parametrize('at, visible', [(None, False), ('bad', False), ('2026-11-03T00:00:00Z', False), ('2026-11-01T12:00:00Z', True)])
+def test_a_late_repeat_after_undo_and_a_second_forget(memory):
+    memory.say(JOB)
+    listed = MemoryList(memory.folder)
+    row, = listed.list()['memories']
+    memory.say(FORGET_JOB)
+    assert memory.recalled()[JOB]
+    with patch('skink_memory.engine.forgotten.datetime') as clock:
+        clock.fromtimestamp = datetime.fromtimestamp
+        clock.now.return_value = datetime(2026, 11, 3, tzinfo=UTC)
+        assert listed.restore(row['id'])['memory']['content'] == JOB
+        clock.now.return_value = datetime(2026, 11, 5, tzinfo=UTC)
+        assert listed.forget(row['id'])['forgotten']
+    # Typed on day four, after the undo but before the list Forget.
+    memory.day = 3
+    memory.say(JOB)
+    assert memory.recalled()[JOB]
+    assert listed.list()['memories'] == []
+
+
+def test_a_forget_tied_with_the_fact_counts_from_when_it_was_typed(memory):
+    def say(content, chat, day):
+        source = {'source': 'user_turn', 'chat_id': chat, 'at': f'2026-11-0{day}T00:00:00Z'}
+        memory.engine.retain(content, metadata={'skink/provenance': source})
+
+    say(JOB, 'a', 1)
+    with patch('skink_memory.engine.forgotten.datetime') as clock:
+        clock.fromtimestamp = datetime.fromtimestamp
+        clock.now.return_value = datetime(2026, 11, 3, tzinfo=UTC)
+        say(FORGET_JOB, 'b', 1)
+    assert memory.recalled()[JOB]
+    # A third message between the request and its processing wins.
+    say(JOB, 'a', 2)
+    assert not memory.recalled()[JOB]
+
+
+@pytest.mark.parametrize('at, visible', [
+    (None, False), ('bad', False), ('2026-11-03T00:00:00Z', False),
+    ('2026-11-02T02:00:00+02:00', False),  # same instant as the repeat
+    ('2026-11-01T12:00:00Z', True),
+])
 def test_an_imported_mark_without_a_linked_request(memory, at, visible):
     memory.say(JOB)
     store = memory.engine._load_canonical_store()
@@ -48,6 +89,11 @@ def test_an_imported_mark_without_a_linked_request(memory, at, visible):
     memory.engine._save_canonical_store(store)
     memory.say(JOB)
     assert memory.recalled()[JOB] is not visible
+    if not visible:
+        raw, = memory.engine._load_raw_store().records
+        canonical, = memory.engine._load_canonical_store().records
+        assert raw.metadata['skink/provenance']['at'] == '2026-11-01T00:00:00Z'
+        assert 'skink/forgotten' in canonical.metadata
 
 
 @pytest.mark.parametrize('edited', [False, True])
