@@ -47,10 +47,10 @@ class Memory:
 
     async def recall(self, question: str) -> str:
         found = (await self.call("recall", query=question))["memories"]
-        # The server returns forgotten memories too, marked. Leaving them out is up to the client.
-        usable = [memory["content"] for memory in found if not memory.get("forgotten")]
+        # A request can repeat what was forgotten. The client leaves both out.
+        usable = [m["content"] for m in found if not (m.get("forgotten") or m.get("matched_forget"))]
         answer = usable[0] if usable else "Nothing found."
-        left_out = len(found) - len(usable)
+        left_out = sum(1 for m in found if m.get("forgotten"))
         return f"{answer}\n(Left out, marked as forgotten: {left_out})" if left_out else answer
 
     async def list(self) -> str:

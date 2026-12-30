@@ -71,6 +71,7 @@ from .recall_strategies import (
     build_recall_strategy,
 )
 from .temporal import parse_temporal_timestamp
+from .forgotten import for_recall
 from .keep import BROWSING_META_KEY, CHECKED_META_KEY, CHECKED_ONLY, RECALL_BROWSING, KeepJudgeConfig
 
 STATE_SCHEMA_VERSION = 1
@@ -407,6 +408,14 @@ class MilaMemMemorySystem(BaseMemorySystem):
             write_private(Path(path), json.dumps(vectors))
             self._embedding_cache.mark_persisted(revision)
 
+    def _forget_embeddings(self, contents: list[str], kept: list[CanonicalMemoryRecord]) -> None:
+        """Skink: takes the words of a message that isn't saved after all out of
+        the cache, whose keys they are. Words that a memory has too stay."""
+        key = self._entry_cache_key_for(self.config.dedup_strategy.embed_model)
+        for content in set(contents) - {record.content for record in kept}:
+            self._embedding_cache.remove(key(MemoryEntry(content=content)))
+        self._save_embedding_cache()
+
     @staticmethod
     def _entry_cache_key_for(embed_model: str) -> Any:
         # Keyed by model so recall/dedup only share cache entries when
@@ -535,7 +544,7 @@ class MilaMemMemorySystem(BaseMemorySystem):
             query,
             [
                 record
-                for record in self._load_canonical_store().records
+                for record in for_recall(self._load_canonical_store().records)
                 # Skink: an online model is given only these.
                 if not CHECKED_ONLY.get() or CHECKED_META_KEY in record.metadata or (
                     RECALL_BROWSING.get()

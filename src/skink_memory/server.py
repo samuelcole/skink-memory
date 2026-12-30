@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import time
 from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any
 
@@ -13,7 +14,7 @@ import mcp.server.lowlevel
 import mcp.server.stdio
 import mcp.types as types
 from skink_memory.engine.heams_api.api import BaseMemorySystem
-from skink_memory.engine.forgotten import FORGOTTEN_META_KEY, forgotten_messages
+from skink_memory.engine.forgotten import FORGOTTEN_META_KEY, MATCHED_FORGET, forgotten_messages
 from skink_memory.engine.design.retain.lifecycle import (
     NOT_JUDGED,
     NOT_JUDGED_BUT_FORGOT,
@@ -30,7 +31,9 @@ from skink_memory.engine.keep import (
     DERIVED_FROM_META_KEY,
     KeepJudgeConfig,
     tells_no_secret,
+    typed_by_user,
 )
+from skink_memory.engine.temporal import said_at
 
 from skink_memory.agent_maps import (
     MAX_BODY_CHARS,
@@ -88,7 +91,7 @@ TOOLS = [
                 "late": {
                     "type": "boolean",
                     "description": "The user typed or changed something since this message. "
-                    "Only what it asks to forget is done, and nothing newer is forgotten.",
+                    "It counts from when it was typed, never against anything newer.",
                 },
             },
             "required": ["content"],
@@ -197,7 +200,11 @@ LIST_TOOLS = [
         {"id": _MEMORY_ID, "content": _bounded_string("content"), "checked_only": _CHECKED_ONLY},
         optional=("checked_only",),
     ),
-    _app_tool("memory_forget", "Forget one memory.", {"id": _MEMORY_ID}),
+    _app_tool(
+        "memory_forget", "Forget one memory with an optional reason.",
+        {"id": _MEMORY_ID, "reason": {"type": "string", "maxLength": 300}, "checked_only": _CHECKED_ONLY},
+        optional=("reason", "checked_only"),
+    ),
     _app_tool("memory_restore", "Take back forgetting one memory.", {"id": _MEMORY_ID}),
     _app_tool(
         "memory_clear_browsing", "Erase browsing memories when the person clears history.",
@@ -231,6 +238,8 @@ def _parse_rendered_entry(rendered: str, *, with_source: bool = False) -> dict[s
         entry["source"] = derived_from["content"]
     if FORGOTTEN_META_KEY in metadata:
         entry["forgotten"] = True
+    if metadata.get(MATCHED_FORGET) is True:
+        entry["matched_forget"] = True
     if CHECKED_META_KEY in metadata:
         entry["checked"] = True
     return entry
@@ -267,13 +276,25 @@ def build_server(
     # readers only for history removal, never for an ordinary model-backed save.
     recalls = anyio.Lock()
 
-    async def write(operation, *, drain_recalls=False):
+    # When the person typed or did the newest thing handled so far. The client's
+    # times only go up while it runs, and it starts this server.
+    newest = float("-inf")
+
+    async def write(operation, *, typed: float | None = None, did: float | None = None, drain_recalls=False):
         # Shielded: a client that gives up on a write still gets it done, so a
         # retain queued behind one waiting on the model isn't lost.
+        nonlocal newest
         try:
             with anyio.CancelScope(shield=True):
                 async with writes, (recalls if drain_recalls else nullcontext()):
-                    return await anyio.to_thread.run_sync(lambda: (turns.settle(), operation())[1])
+                    # The client can't always know that something newer went
+                    # first: it may have given up on that one.
+                    if typed is not None and typed < newest:
+                        LATE.set(True)
+                    try:
+                        return await anyio.to_thread.run_sync(lambda: (turns.settle(), operation())[1])
+                    finally:
+                        newest = max(newest, *(at for at in (typed, did) if at is not None), float("-inf"))
         finally:
             await anyio.lowlevel.checkpoint()  # see _in_thread
 
@@ -309,7 +330,9 @@ def build_server(
 
             async def saved(operation) -> str:
                 try:
-                    return await write(operation)
+                    return await write(
+                        operation, typed=said_at(metadata) if typed_by_user(metadata) else None
+                    )
                 except OSError as error:  # turns.json can't be read
                     return f"{FAILED_TO_RETAIN}{error}"
 
@@ -345,7 +368,7 @@ def build_server(
             async with recalls:
                 return await _in_thread(lambda: _handle_recall(memory, arguments))
         if name == "delete":
-            return {"result": await write(lambda: memory.delete(arguments["query"]))}
+            return {"result": await write(lambda: memory.delete(arguments["query"]), did=time.time())}
         if name == "consolidate":
             return {"result": await write(memory.consolidate)}
         if name == "memory_list":
@@ -369,7 +392,8 @@ def build_server(
             return await write(
                 lambda: listed.edit(
                     arguments["id"], content, provenance, lambda words: tells_no_secret(words, judge)
-                )
+                ),
+                did=said_at({PROVENANCE_META_KEY: provenance}),
             )
         if name == "memory_clear_browsing":
             if "under" in arguments and "host" not in arguments:
@@ -381,9 +405,13 @@ def build_server(
                 drain_recalls=True,
             )
         if name == "memory_forget":
-            return await write(lambda: listed.forget(arguments["id"]))
+            judge = getattr(memory.config, "keep_judge", KeepJudgeConfig())
+            return await write(
+                lambda: listed.forget(arguments["id"], arguments.get("reason", ""), lambda words: tells_no_secret(words, judge)),
+                did=time.time(),
+            )
         if name == "memory_restore":
-            return await write(lambda: listed.restore(arguments["id"]))
+            return await write(lambda: listed.restore(arguments["id"]), did=time.time())
         if name.startswith("map_"):
             return _handle_map(server, maps, name, arguments)
         if name.startswith("site_tool_"):

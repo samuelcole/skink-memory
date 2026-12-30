@@ -33,7 +33,7 @@ RECALL_BROWSING: ContextVar[bool] = ContextVar("recall_browsing", default=False)
 # Set for one call: the model is an online one.
 CHECKED_ONLY: ContextVar[bool] = ContextVar("checked_only", default=False)
 # Set for one call: the user has typed or changed something since this message.
-# Only what it asks to forget still counts, and not for anything newer.
+# It counts from when it was typed, and never against anything newer.
 LATE: ContextVar[bool] = ContextVar("late", default=False)
 
 # Called by a save right before its first write, with the ID of its raw record,

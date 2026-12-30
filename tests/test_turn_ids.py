@@ -25,6 +25,7 @@ from skink_memory.engine.milamem import MilaMemConfig, MilaMemMemorySystem
 from skink_memory.server import build_server
 
 ONE, TWO = "1" * 32, "2" * 32
+LATER = "2026-12-01T11:00:00.000Z"  # than what say() sends
 
 
 class Service:
@@ -129,10 +130,19 @@ async def test_what_nobody_judged_is_judged_again(tmp_path, judge):
 
 async def test_too_late_stays_too_late(tmp_path, judge):
     service = Service(tmp_path)
-    first = await service.say("I like birch.", ONE, late=True)
+    await service.say("I like birch.")
+    first = await service.say("I like birch.", ONE, late=True)  # the store has this message already
     assert first["reason"].startswith("Too late")
     assert await service.say("I like birch.", ONE) == first
-    assert service.raw() == []
+    assert service.raw() == ["I like birch."]
+
+
+async def test_a_late_fact_is_saved_once(tmp_path, judge):
+    service = Service(tmp_path)
+    await service.say("I like maple.", TWO, at=LATER)
+    for sent in (service, service, Service(tmp_path)):
+        assert await sent.say("I like birch.", ONE, late=True) == {"stored": True}
+    assert service.raw() == ["I like maple.", "I like birch."]
 
 
 async def test_too_late_is_no_answer_until_it_is_noted(tmp_path, judge, monkeypatch):
@@ -142,6 +152,7 @@ async def test_too_late_is_no_answer_until_it_is_noted(tmp_path, judge, monkeypa
         raise OSError("No space left on device")
 
     service = Service(tmp_path)
+    await service.say("I like birch.")
     with monkeypatch.context() as patch:
         patch.setattr(turns, "write_private", full)
         said = await service.say("I like birch.", ONE, late=True)
@@ -312,6 +323,6 @@ async def test_an_index_that_cannot_be_read_is_not_an_empty_one(tmp_path, judge,
             assert await service.say("I like maple.", turn) == {"stored": False, "reason": "The memory couldn't be saved."}
         assert (await service.call("delete", {"query": "birch"})).isError
     assert (index.read_bytes(), service.raw()) == (before, ["I like birch."]), "something was changed"
-    assert await service.say("I like maple.", TWO) == {"stored": True}
+    assert await service.say("I like maple.", TWO, at=LATER) == {"stored": True}
     assert await service.say("I like birch.", ONE) == {"stored": True}
     assert service.raw() == ["I like birch.", "I like maple."]
