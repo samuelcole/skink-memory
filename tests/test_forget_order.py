@@ -1,7 +1,9 @@
 """The other agent may not know that someone already saved a Forget."""
 
+import json
 from datetime import UTC, datetime, timedelta
 
+import mcp.types as types
 import pytest
 import test_forget_on_request
 from conftest import mcp_client
@@ -183,6 +185,17 @@ async def test_the_newest_request_to_forget_counts(tmp_path, late):
         assert await _listed(session) == [KARL]
 
 
+async def test_without_a_model_only_what_was_forgotten_before_comes_back_late(tmp_path):
+    async with mcp_client(backend='milamem', storage=tmp_path) as session:
+        for day, said in ((1, KARL), (2, 'Forget Karl.')):
+            await session.call_tool('retain', {'content': said}, meta=_said(day))
+        assert KARL not in await _listed(session)
+        for said in (CELLO, KARL):
+            await session.call_tool('retain', {'content': said, 'late': True}, meta=_said(3))
+        listed = await _listed(session)
+        assert KARL in listed and CELLO not in listed
+
+
 @pytest.mark.parametrize('again', [[JULIE], [CELLO]])
 async def test_a_message_that_also_said_something_forgotten_can_repeat_the_rest(tmp_path, again):
     """The model can write fewer facts the second time, also only the one
@@ -262,6 +275,24 @@ async def test_records_from_one_import_are_not_one_message(tmp_path, marked_befo
             assert await _listed(session) == []
 
 
+@pytest.mark.parametrize('hours, shown', [(9, False), (6, False), (2, True)])
+@pytest.mark.parametrize('imported', [False, True])
+async def test_an_imported_request_counts_from_when_it_was_typed(tmp_path, imported, hours, shown):
+    """What's forgotten keeps the time of the first request. Only the second one
+    itself tells that the fact was asked to be forgotten again."""
+    async with mcp_client(backend='milamem', storage=tmp_path / 'a') as session:
+        for content, ago in [(KARL, 10), ('Forget Karl.', 8), ('Forget Karl.', 4)]:
+            await session.call_tool('retain', {'content': content}, meta=_ago(ago))
+        assert KARL not in await _listed(session)
+    late, store = _ago(hours), tmp_path / 'a'
+    if imported:
+        import_bundle(export_bundle(store), tmp_path / 'b')
+        store = tmp_path / 'b'
+    async with mcp_client(backend='milamem', storage=store) as session:
+        await session.call_tool('retain', {'content': KARL}, meta=late)
+        assert (KARL in await _listed(session)) == shown
+
+
 async def test_what_else_an_older_message_says_is_still_checked(tmp_path):
     both = f'{JULIE} {CELLO}'
     async with mcp_client(backend='milamem', storage=tmp_path) as session:
@@ -287,7 +318,12 @@ async def test_a_repeated_message_keeps_what_it_asks_to_forget(tmp_path):
 
 async def test_after_the_clock_moves_back(tmp_path):
     """A repetition is then dated before the request, so it stays forgotten,
-    and the caller is told. Saying it in other words, or restoring it, works."""
+    and the caller is told. In other words it's kept, but as something said
+    before that request: forgotten too, until it's said later.
+
+    On the branch this order comes from, the other words showed at once. They
+    can't be told from an older message that arrives late (SKK-569), and what
+    someone asked to forget mustn't come back with one."""
     other = 'Karl owns a bakery.'
     judge = _asks({KARL: [KARL], other: [other], 'Forget Karl.': [f'{ASKED}Karl.']}, [])
     async with mcp_client(backend='milamem', storage=tmp_path, llm='client', sampling_callback=judge) as session:
@@ -298,9 +334,65 @@ async def test_after_the_clock_moves_back(tmp_path):
         assert reply['stored'] is False and reply['reason'].startswith('Too late:')
         assert await _listed(session) == []
         assert (await session.call_tool('retain', {'content': other}, meta=_ago(2))).structuredContent == {'stored': True}
+        assert await _listed(session) == []
+        await session.call_tool('retain', {'content': other}, meta=_ago(0))
         assert await _listed(session) == [other]
         await session.call_tool('memory_restore', {'id': row['id']})
         assert sorted(await _listed(session)) == [other, KARL]
+
+
+def _knows(facts, about):
+    """A model that says a request to forget is about these, and no others."""
+    keeps = _asks(facts, [])
+
+    async def answer(context, params):
+        text = ''.join(message.content.text for message in params.messages)
+        if text.startswith('REQUEST: '):
+            notes = text.split('\nNOTES:\n')[1].splitlines()
+            same = [number for number, line in enumerate(notes, 1) if line.split('. ', 1)[1] in about]
+            return types.CreateMessageResult(role='assistant', content=types.TextContent(type='text', text=json.dumps({'longer_names': [], 'same': same})), model='test')
+        if not text.startswith('NEW: '):
+            return await keeps(context, params)
+        new, earlier = text.split('\nEARLIER:\n')
+        changed, other = [], []
+        for number, line in enumerate(earlier.splitlines(), 1):
+            (changed if ASKED in new and line.split('. ', 1)[1] in about else other).append(number)
+        reply = {'new_is_about': 'x', 'something_else': other, 'still_true': [], 'changed': changed}
+        return types.CreateMessageResult(role='assistant', content=types.TextContent(type='text', text=json.dumps(reply)), model='test')
+
+    return answer
+
+
+@pytest.mark.parametrize('said, in_time, afterwards', [
+    ('The user is learning the cello.', True, True),
+    ('The bakery on Leith Walk opens at eight.', True, True),
+    # Perhaps another Karl, so the model is asked. Here it says he's the same.
+    ('Karl Berg owns a bakery.', False, False),
+    # Nobody is named, so only the model can tell. In time it's asked only about
+    # what resembles the request.
+    ("The user's neighbor owns a bakery.", True, False),
+    # Other people, though they're much like what was forgotten.
+    ('Karla owns a bakery.', True, True),
+    ('Karl-Heinz owns a bakery.', True, True),
+    # And what that costs: the same thing in other words, if the model says no.
+    ("The user's friend runs a bakery.", True, True),
+])
+@pytest.mark.parametrize('late', [True, False])
+async def test_what_a_request_to_forget_hides(tmp_path, said, in_time, afterwards, late):
+    """A message typed before it, that arrives in time or afterwards. It's hidden
+    if it has the name in the request, or if the model says that's about it."""
+    shown = afterwards if late else in_time
+    facts = {KARL: [KARL], said: [said], 'Forget Karl.': [f'{ASKED}Karl.']}
+    judge = _knows(facts, {KARL, 'Karl Berg owns a bakery.', "The user's neighbor owns a bakery."})
+    async with mcp_client(backend='milamem', storage=tmp_path, llm='client', sampling_callback=judge) as session:
+        messages = [('Forget Karl.', 1), (said, 2)] if late else [(said, 2), ('Forget Karl.', 1)]
+        for content, hours in [(KARL, 5), *messages]:
+            await session.call_tool('retain', {'content': content}, meta=_ago(hours))
+        assert await _listed(session) == ([said] if shown else [])
+        # Hidden, it's in no list, so nobody can restore it there. Said again
+        # later it shows, whoever it's about.
+        await session.call_tool('retain', {'content': said}, meta=_ago(0))
+        assert await _listed(session) == [said]
 
 
 async def test_copies_forgotten_at_different_times_are_told_apart(tmp_path):

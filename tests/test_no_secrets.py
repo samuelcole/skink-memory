@@ -395,10 +395,12 @@ async def test_what_the_service_answers_about_a_late_message(tmp_path) -> None:
         assert await said(1, "Karl has a bakery") == {"stored": True}
         assert await said(2, "How are you?") == {"stored": True, "kept": False}
         assert await said(4, "Karl moved in") == {"stored": True}
-        assert await said(3, "Karl has a bakery", late=True) == {"stored": False, "reason": TOO_LATE}
+        assert await said(2, "Karl has a bakery", late=True) == {"stored": True}
         shown.clear()
         assert await said(3, "Forget Karl", late=True) == {"stored": True}
         assert since not in "".join(shown), "the model isn't shown what's newer"
+        assert await listed() == {since}
+        assert await said(2, "Karl has a bakery", late=True) == {"stored": False, "reason": TOO_LATE}
         assert await listed() == {since}
         silent = True
         assert await said(5, "Forget Karl.") == {"stored": False, "reason": NOT_JUDGED_BUT_FORGOT, "forgot": True}
