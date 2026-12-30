@@ -24,10 +24,13 @@ CUT = "…"
 # On a memory the model wrote from a message: the message, as the user typed it.
 DERIVED_FROM_META_KEY = "skink/derived_from"
 # On a memory from a message that a model looked for passwords in and found none.
-# One without it, such as any from before this was done, is never for an online
-# model. Cutting one out isn't enough: a fact can still spell it, or have a part.
+# Cutting a password out isn't enough: a fact can still spell it, or have a part.
 CHECKED_META_KEY = "skink/checked"
-# Set for one call: the model is an online one, so it's given only those.
+# Only the app can record a browsing visit. Permission to recall one is
+# separate from checking for secrets, and never extends to a comparison.
+BROWSING_META_KEY = "skink/browsing"
+RECALL_BROWSING: ContextVar[bool] = ContextVar("recall_browsing", default=False)
+# Set for one call: the model is an online one.
 CHECKED_ONLY: ContextVar[bool] = ContextVar("checked_only", default=False)
 # Set for one call: the user has typed or changed something since this message.
 # It counts from when it was typed, and never against anything newer.

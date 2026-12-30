@@ -318,7 +318,8 @@ class RawClient:
         )
 
 
-async def test_recall_answers_while_a_retain_waits_on_the_model(tmp_path):
+@pytest.mark.parametrize("queue_clear", [False, True])
+async def test_recall_answers_while_a_retain_waits_on_the_model(tmp_path, queue_clear):
     import os
 
     from conftest import HF_CACHE_DIR, SERVER_COMMAND
@@ -345,9 +346,12 @@ async def test_recall_answers_while_a_retain_waits_on_the_model(tmp_path):
             second = await client.request("tools/call", {"name": "retain", "arguments": {"content": SECOND}, "_meta": meta})
             sampling = await client.until(lambda m: m.get("method") == "sampling/createMessage")
 
+            if queue_clear:
+                await client.request("tools/call", {"name": "memory_clear_browsing", "arguments": {}})
             started = time.monotonic()
             recall = await client.request("tools/call", {"name": "recall", "arguments": {"query": "favourite colour"}})
-            answer = await client.until(lambda m: m.get("id") == recall)
+            with anyio.fail_after(8):
+                answer = await client.until(lambda m: m.get("id") == recall)
             elapsed = time.monotonic() - started
 
             await client.send(

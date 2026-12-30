@@ -3,7 +3,7 @@ back (SKK-496). For the person, never the model: the agent is offered recall
 alone (CONTRACT.md).
 
 It names memories by id, so unlike `delete` it never guesses which one is
-meant, and it asks no model. Like everything else here it erases no text: a
+meant, and it asks no model. Ordinary Forget erases no text: a
 reworded memory is replaced by a new one, which recall reads instead, and a
 forgotten one is marked so (engine/forgotten.py)."""
 
@@ -14,6 +14,7 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from skink_memory import omp_exchange as exchange
 from skink_memory.engine import forgotten
@@ -21,6 +22,7 @@ from skink_memory.engine.keep import CHECKED_META_KEY, CHECKED_ONLY, DERIVED_FRO
 from skink_memory.engine.same_thing import NEWS_ABOUT_META_KEY
 from skink_memory.engine.temporal import said_at
 from skink_memory.omp_runtime import _Store
+from skink_memory.private_files import discard_interrupted_writes
 from skink_memory.provenance import PROVENANCE_META_KEY
 
 LIST_LIMIT_DEFAULT = 50
@@ -102,6 +104,62 @@ class MemoryList:
         _drop_source(store, old)
         store.save()
         return {"memory": _view(_find(store, new_id))}
+
+    def clear_browsing(self, host: str | None, under: bool, clear_cache: Callable[[], None]) -> dict[str, int]:
+        """Erase history, including marked and superseded visits. Match each
+        file independently so a retry finishes an interrupted two-file save."""
+        def matches(record) -> bool:
+            provenance = record.metadata.get(PROVENANCE_META_KEY)
+            if isinstance(provenance, dict) and provenance.get("source") == "import":
+                # The original source can identify a visit for removal, never
+                # grant it the local app's permission for online recall.
+                imported = record.metadata.get(exchange.OMP_META_KEY) or {}
+                provenance = (imported.get("object") or {}).get("skink.provenance")
+            if not isinstance(provenance, dict) or provenance.get("source") not in ("observed", "inferred"):
+                return False
+            if host is None:
+                return True
+            if not isinstance(provenance.get("site"), str):
+                return False
+            try:
+                site = urlsplit(provenance["site"])
+            except ValueError:
+                return False
+            if not under:
+                return site.netloc.lower() == host.lower()
+            name = (site.hostname or "").rstrip(".")
+            domain = host.lower().rstrip(".")
+            return name == domain or name.endswith("." + domain)
+
+        raw, canonical = exchange.load_stores(self.storage_dir)
+        discard_interrupted_writes(self.storage_dir)
+        before = len(raw.records)
+        raw.records = [r for r in raw.records if not matches(r)]
+        removed = {r.id for r in canonical.records if matches(r)}
+        remaining = []
+        for record in canonical.records:
+            if record.id not in removed:
+                remaining.append(record)
+            elif tombstones := exchange._tombstones_of(record):
+                # As on import, keep only the receipt preventing a sealed
+                # revision from coming back, never the visit or its words.
+                first = tombstones[0]
+                placeholder = {
+                    "origin": first["origin"], "object": {"identifier": first["identifier"]},
+                    "placeholder": True, "tombstones": tombstones,
+                }
+                remaining.append(record.model_copy(update={
+                    "metadata": {exchange.OMP_META_KEY: placeholder}, "content": "",
+                    "status": "deleted", "consolidation_reason": None,
+                }))
+        canonical.records = remaining
+        canonical.pending_consolidation_ids = [i for i in canonical.pending_consolidation_ids if i not in removed]
+        if removed or len(raw.records) != before:
+            # First, so even a failed write to the cache leaves the records
+            # which tell a retry what still needs erasing.
+            clear_cache()
+            exchange.save_stores(self.storage_dir, raw, canonical)
+        return {"removed": len(removed)}
 
     def forget(
         self, memory_id: str, reason: str = "", tells_no_secret: Callable[[str], bool] = lambda words: False

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import time
+from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any
 
 import anyio
@@ -22,6 +23,8 @@ from skink_memory.engine.design.retain.lifecycle import (
 )
 from skink_memory.engine.heams_api.base import FAILED_TO_RETAIN, StoreUnreadable
 from skink_memory.engine.keep import (
+    BROWSING_META_KEY,
+    RECALL_BROWSING,
     CHECKED_META_KEY,
     CHECKED_ONLY,
     LATE,
@@ -203,6 +206,11 @@ LIST_TOOLS = [
         optional=("reason", "checked_only"),
     ),
     _app_tool("memory_restore", "Take back forgetting one memory.", {"id": _MEMORY_ID}),
+    _app_tool(
+        "memory_clear_browsing", "Erase browsing memories when the person clears history.",
+        {"host": {"type": "string", "minLength": 1, "maxLength": 300}, "under": {"type": "boolean"}},
+        optional=("host", "under"),
+    ),
 ]
 
 TOOL_NAMES = tuple(tool.name for tool in TOOLS)
@@ -264,17 +272,21 @@ def build_server(
     # for them, since every operation reloads the stores and saves atomically,
     # and a turn's recall must not sit behind a retain waiting on the model.
     writes = anyio.Lock()
+    # A recall can write earlier words back into the embedding cache. Drain
+    # readers only for history removal, never for an ordinary model-backed save.
+    recalls = anyio.Lock()
+
     # When the person typed or did the newest thing handled so far. The client's
     # times only go up while it runs, and it starts this server.
     newest = float("-inf")
 
-    async def write(operation, *, typed: float | None = None, did: float | None = None):
+    async def write(operation, *, typed: float | None = None, did: float | None = None, drain_recalls=False):
         # Shielded: a client that gives up on a write still gets it done, so a
         # retain queued behind one waiting on the model isn't lost.
         nonlocal newest
         try:
             with anyio.CancelScope(shield=True):
-                async with writes:
+                async with writes, (recalls if drain_recalls else nullcontext()):
                     # The client can't always know that something newer went
                     # first: it may have given up on that one.
                     if typed is not None and typed < newest:
@@ -303,6 +315,9 @@ def build_server(
         if client_model is not None:
             client_model.bind(server.request_context.session)
         # Each call runs in a copy of this context, so it's set for this one alone.
+        meta = server.request_context.meta
+        browsing = meta is not None and (meta.model_extra or {}).get(BROWSING_META_KEY) is True
+        RECALL_BROWSING.set(name == "recall" and browsing)
         CHECKED_ONLY.set(arguments.get("checked_only") is True)
         LATE.set(arguments.get("late") is True)
         if name == "retain":
@@ -310,6 +325,8 @@ def build_server(
             if reason is not None:
                 return _error(reason)
             metadata = {PROVENANCE_META_KEY: provenance}
+            if browsing and provenance["source"] == "observed":
+                metadata[BROWSING_META_KEY] = True
 
             async def saved(operation) -> str:
                 try:
@@ -348,7 +365,8 @@ def build_server(
                 return {"stored": False, "reason": "The memory couldn't be saved."}
             return {"stored": True}
         if name == "recall":
-            return await _in_thread(lambda: _handle_recall(memory, arguments))
+            async with recalls:
+                return await _in_thread(lambda: _handle_recall(memory, arguments))
         if name == "delete":
             return {"result": await write(lambda: memory.delete(arguments["query"]), did=time.time())}
         if name == "consolidate":
@@ -376,6 +394,15 @@ def build_server(
                     arguments["id"], content, provenance, lambda words: tells_no_secret(words, judge)
                 ),
                 did=said_at({PROVENANCE_META_KEY: provenance}),
+            )
+        if name == "memory_clear_browsing":
+            if "under" in arguments and "host" not in arguments:
+                return _error("A domain is required for under.")
+            return await write(
+                lambda: listed.clear_browsing(
+                    arguments.get("host"), arguments.get("under", False), memory.clear_embedding_cache
+                ),
+                drain_recalls=True,
             )
         if name == "memory_forget":
             judge = getattr(memory.config, "keep_judge", KeepJudgeConfig())

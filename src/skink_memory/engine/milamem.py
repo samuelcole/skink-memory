@@ -72,7 +72,7 @@ from .recall_strategies import (
 )
 from .temporal import parse_temporal_timestamp
 from .forgotten import for_recall
-from .keep import CHECKED_META_KEY, CHECKED_ONLY, KeepJudgeConfig
+from .keep import BROWSING_META_KEY, CHECKED_META_KEY, CHECKED_ONLY, RECALL_BROWSING, KeepJudgeConfig
 
 STATE_SCHEMA_VERSION = 1
 
@@ -389,6 +389,12 @@ class MilaMemMemorySystem(BaseMemorySystem):
             return {}
         return raw if isinstance(raw, dict) else {}
 
+    def clear_embedding_cache(self) -> None:
+        """History removal also erases the text in cache keys. The server
+        excludes recall and other writes until both stores are updated."""
+        self._embedding_cache.clear()
+        self._save_embedding_cache()
+
     def _save_embedding_cache(self) -> None:
         path = self.config.embedding_cache_path
         if path is None:
@@ -540,7 +546,11 @@ class MilaMemMemorySystem(BaseMemorySystem):
                 record
                 for record in for_recall(self._load_canonical_store().records)
                 # Skink: an online model is given only these.
-                if not CHECKED_ONLY.get() or CHECKED_META_KEY in record.metadata
+                if not CHECKED_ONLY.get() or CHECKED_META_KEY in record.metadata or (
+                    RECALL_BROWSING.get()
+                    and record.metadata.get(BROWSING_META_KEY) is True
+                    and (record.metadata.get("skink/provenance") or {}).get("source") == "observed"
+                )
             ],
             top_k=top_k,
         )
