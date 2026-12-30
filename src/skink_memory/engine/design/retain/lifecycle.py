@@ -7,6 +7,7 @@ from ... import consolidation, forgotten, same_thing
 from ...keep import (
     ASKED_TO_FORGET,
     BROWSING_META_KEY,
+    VISITS_META_KEY,
     CHECKED_META_KEY,
     CHECKED_ONLY,
     LATE,
@@ -704,7 +705,19 @@ class RetainLifecycle:
                     and earlier.get("source") == "observed"
                     and earlier.get("site") == provenance.get("site")
                     and record.content == content
+                    and (VISITS_META_KEY in metadata) == (VISITS_META_KEY in record.metadata)
                 ):
+                    if VISITS_META_KEY in metadata and not forgotten.is_marked(record):
+                        # Keep identity and the original evidence. Only the canonical
+                        # observation accumulates local days; no new raw event.
+                        visits = record.metadata[VISITS_META_KEY]
+                        at = provenance["at"]
+                        days = {value[:10]: value for value in visits}
+                        days.setdefault(at[:10], at)
+                        latest = [days[day] for day in sorted(days)[-30:]]
+                        if latest != visits:
+                            record.metadata[VISITS_META_KEY] = latest
+                            runtime._save_canonical_store(canonical_store)
                     return RetainOutcome(
                         message="Already observed.", status="skipped", raw_write_count=0,
                         canonical_write_count=0, stored_raw_count=len(runtime._load_raw_store().records),

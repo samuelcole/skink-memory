@@ -26,6 +26,46 @@ async def _rows(session):
     return {row["content"]: row["id"] for row in reply.structuredContent["memories"]}
 
 
+async def test_daily_stays(tmp_path):
+    async with mcp_client(backend="milamem", storage=tmp_path) as session:
+        async def stay(at):
+            meta = {"skink/browsing": True, "skink/stay": True, "skink/provenance": {
+                "source": "observed", "chat_id": "task", "at": at,
+                "site": "https://news.example", "fragment": None,
+            }}
+            reply = await session.call_tool("retain", {"content": "Visited news.example."}, meta=meta)
+            assert reply.structuredContent == {"stored": True}
+
+        async def recall():
+            reply = await session.call_tool("recall", {"query": "news.example", "checked_only": True},
+                                            meta={"skink/browsing": True})
+            return reply.structuredContent["memories"]
+
+        await stay("2026-12-01T23:00:00-05:00")
+        key = (await _rows(session))["Visited news.example."]
+        assert not await recall()
+        for day in range(2, 32):
+            await stay(f"2026-12-{day:02}T01:15:00-05:00")
+        await stay("2026-12-31T20:00:00-05:00")
+        [row] = (await session.call_tool("memory_list", {})).structuredContent["memories"]
+        assert row["id"] == key and row["browsing"] and not row.get("checked")
+        assert len(row["visits"]) == 30 and row["visits"][0] == "2026-12-02T01:15:00-05:00"
+        assert row["visits"][-1] == "2026-12-31T01:15:00-05:00"
+        assert len(load_stores(tmp_path)[0].records) == 1
+        [hit] = await recall()
+        assert "30 days" in hit["content"] and "01:15" in hit["content"]
+        await session.call_tool("memory_forget", {"id": key})
+        await stay("2027-01-01T10:00:00Z")
+        assert not await _rows(session)
+        assert (await session.call_tool("memory_restore", {"id": key})).structuredContent["memory"]["visits"] == row["visits"]
+        await session.call_tool("memory_clear_browsing", {})
+        assert not await _rows(session)
+        # The generic Settings Forget receipt is not a visit.
+        for name in ("raw.json", "canonical.json", "canonical.embeddings.json"):
+            stored = (tmp_path / name).read_text()
+            assert "news.example" not in stored and "01:15:00-05:00" not in stored
+
+
 async def test_repeat_and_clear(tmp_path):
     calls = []
 

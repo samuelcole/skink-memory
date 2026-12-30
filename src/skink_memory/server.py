@@ -24,6 +24,7 @@ from skink_memory.engine.design.retain.lifecycle import (
 from skink_memory.engine.heams_api.base import FAILED_TO_RETAIN, StoreUnreadable
 from skink_memory.engine.keep import (
     BROWSING_META_KEY,
+    VISITS_META_KEY,
     RECALL_BROWSING,
     CHECKED_META_KEY,
     CHECKED_ONLY,
@@ -233,6 +234,9 @@ def _parse_rendered_entry(rendered: str, *, with_source: bool = False) -> dict[s
         return {"content": rendered, "provenance": None}
     metadata = parsed.get("metadata") or {}
     entry = {"content": parsed["content"], "provenance": metadata.get(PROVENANCE_META_KEY)}
+    if visits := metadata.get(VISITS_META_KEY):
+        recent = ", ".join(at[:16].replace("T", " ") for at in visits[-5:])
+        entry["content"] += f" Visited on {len(visits)} days. Recent first visits (local): {recent}."
     derived_from = metadata.get(DERIVED_FROM_META_KEY)
     if with_source and isinstance(derived_from, dict) and isinstance(derived_from.get("content"), str):
         entry["source"] = derived_from["content"]
@@ -327,6 +331,17 @@ def build_server(
             metadata = {PROVENANCE_META_KEY: provenance}
             if browsing and provenance["source"] == "observed":
                 metadata[BROWSING_META_KEY] = True
+                if (meta.model_extra or {}).get("skink/stay") is True:
+                    from datetime import datetime
+
+                    at = provenance["at"]
+                    try:
+                        when = datetime.fromisoformat(at)
+                    except ValueError:
+                        return _error("Invalid visit time")
+                    if when.tzinfo is None or not at.startswith(when.date().isoformat() + "T"):
+                        return _error("Visit time needs a local date and offset")
+                    metadata[VISITS_META_KEY] = [at]
 
             async def saved(operation) -> str:
                 try:

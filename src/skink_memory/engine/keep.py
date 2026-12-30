@@ -29,6 +29,7 @@ CHECKED_META_KEY = "skink/checked"
 # Only the app can record a browsing visit. Permission to recall one is
 # separate from checking for secrets, and never extends to a comparison.
 BROWSING_META_KEY = "skink/browsing"
+VISITS_META_KEY = "skink/visits"
 RECALL_BROWSING: ContextVar[bool] = ContextVar("recall_browsing", default=False)
 # Set for one call: the model is an online one.
 CHECKED_ONLY: ContextVar[bool] = ContextVar("checked_only", default=False)

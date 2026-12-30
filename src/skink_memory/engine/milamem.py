@@ -72,7 +72,7 @@ from .recall_strategies import (
 )
 from .temporal import parse_temporal_timestamp
 from .forgotten import for_recall
-from .keep import BROWSING_META_KEY, CHECKED_META_KEY, CHECKED_ONLY, RECALL_BROWSING, KeepJudgeConfig
+from .keep import BROWSING_META_KEY, CHECKED_META_KEY, CHECKED_ONLY, RECALL_BROWSING, VISITS_META_KEY, KeepJudgeConfig
 
 STATE_SCHEMA_VERSION = 1
 
@@ -545,6 +545,8 @@ class MilaMemMemorySystem(BaseMemorySystem):
             [
                 record
                 for record in for_recall(self._load_canonical_store().records)
+                # A single stay belongs in Settings, not in the model's choices.
+                if VISITS_META_KEY not in record.metadata or len(record.metadata[VISITS_META_KEY]) >= 2
                 # Skink: an online model is given only these.
                 if not CHECKED_ONLY.get() or CHECKED_META_KEY in record.metadata or (
                     RECALL_BROWSING.get()
