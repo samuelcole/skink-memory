@@ -171,7 +171,10 @@ def test_a_newer_request_reaches_a_late_fact_and_no_more(memory: Memory, late, m
     """By name or by the model, and what else the message says stays."""
     memory.day = 4
     memory.say(FORGET_JULIE, FORGET_JOB)
+    assert not one(memory, FORGET_JOB)['metadata'].get(forgotten.MATCHED_FORGET)
     late(3, "Julie's at Tom's. I'm job hunting. My sister lives in Porto.", [PARTY, JOB, SISTER])
+    for request in (FORGET_JULIE, FORGET_JOB):
+        assert one(memory, request)['metadata'].get(forgotten.MATCHED_FORGET) is True
     recalled = memory.recalled()
     assert (recalled[PARTY], recalled[JOB], recalled[SISTER]) == (True, True, False)
     assert one(memory, JOB)["metadata"][forgotten.FORGOTTEN_META_KEY]["at"].startswith("2026-11-06")

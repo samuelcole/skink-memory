@@ -20,6 +20,7 @@ from skink_memory.engine.forgotten import FORGOTTEN_META_KEY
 from skink_memory.engine.keep import LATE, KeepJudgeConfig, KeepVerdict, RulesVerdict
 from skink_memory.engine.milamem import MilaMemConfig, MilaMemMemorySystem
 from skink_memory.memory_list import MemoryList
+from skink_memory.server import _handle_recall
 
 PARTY = "Julie is going to Tom's party."
 FORGET_JULIE = "The user asked to forget Julie."
@@ -85,6 +86,47 @@ def memory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Memory:
         ),
     )
     return memory
+
+
+def matched(memory: Memory) -> set[str]:
+    hits = _handle_recall(memory.engine, {"query": "anything?", "top_k": 10})["memories"]
+    return {hit["content"] for hit in hits if hit.get("matched_forget") is True}
+
+
+def test_request_about_a_fact_already_forgotten_in_the_list(memory: Memory) -> None:
+    memory.say(PARTY)
+    listed = MemoryList(memory.folder)
+    assert listed.forget(listed.list()["memories"][0]["id"])["forgotten"]
+    memory.say(FORGET_JULIE)
+    assert memory.recalled() == {PARTY: True, FORGET_JULIE: False}
+    assert matched(memory) == {FORGET_JULIE}
+    memory.say(PARTY)
+    assert memory.recalled()[PARTY] is False
+    assert matched(memory) == {FORGET_JULIE}
+
+
+def test_only_a_request_that_marked_a_fact_stays_out_after_restatement(memory: Memory) -> None:
+    memory.say(JOB, FORGET_JOB, FORGET_JULIE)
+    assert matched(memory) == {FORGET_JOB}  # Julie has no match: keep the warning
+    memory.say(JOB)
+    assert memory.recalled() == {JOB: False, FORGET_JOB: False, FORGET_JULIE: False}
+    assert matched(memory) == {FORGET_JOB}
+    memory.say(PARTY, FORGET_JULIE)
+    assert matched(memory) == {FORGET_JOB, FORGET_JULIE}
+
+
+def test_old_requests_need_a_link_to_a_still_marked_fact(memory: Memory) -> None:
+    memory.say(JOB, FORGET_JOB, FORGET_JULIE)
+    store = memory.engine._load_canonical_store()
+    for record in store.records:
+        record.metadata.pop("skink/matched_forget", None)
+    memory.engine._save_canonical_store(store)
+    assert matched(memory) == {FORGET_JOB}
+    assert all("skink/matched_forget" not in r.metadata for r in memory.engine._load_canonical_store().records)
+    memory.say(FORGET_JOB)  # repeating an old request needn't mark the fact twice
+    assert matched(memory) == {FORGET_JOB}
+    memory.say(JOB)
+    assert not matched(memory)
 
 
 def test_what_a_request_is_about_is_marked_and_still_recalled(memory: Memory) -> None:
@@ -220,6 +262,16 @@ def written(memory: Memory, monkeypatch: pytest.MonkeyPatch) -> dict[str, list[s
     return facts
 
 
+def test_request_repeats_a_fact_already_forgotten_in_the_list(memory: Memory, written) -> None:
+    written.update({"I'm in debt.": [DEBT], "Forget that I'm in debt.": [DEBT]})
+    memory.say("I'm in debt.")
+    listed = MemoryList(memory.folder)
+    assert listed.forget(listed.list()["memories"][0]["id"])["forgotten"]
+    memory.say("Forget that I'm in debt.")
+    assert memory.recalled() == {DEBT: True, FORGET_DEBT: False}
+    assert matched(memory) == {FORGET_DEBT}
+
+
 @pytest.mark.parametrize("before", [[], ["I'm in debt."]])
 def test_what_the_request_itself_states_is_marked(memory: Memory, written, before) -> None:
     """The model often writes "The user is in debt." for "Forget that I'm in debt.",
@@ -228,11 +280,13 @@ def test_what_the_request_itself_states_is_marked(memory: Memory, written, befor
     written.update({"I'm in debt.": [DEBT], "Forget that I'm in debt.": [DEBT]})
     memory.say(*before, "Forget that I'm in debt.")
     assert memory.recalled() == {DEBT: True, FORGET_DEBT: False}
+    assert matched(memory) == {FORGET_DEBT}
     memory.say("Forget that I'm in debt.")
     assert memory.recalled() == {DEBT: True, FORGET_DEBT: False}
     written["I'm in debt again."] = [DEBT]
     memory.say("I'm in debt again.")
     assert memory.recalled() == {DEBT: False, FORGET_DEBT: False}
+    assert matched(memory) == {FORGET_DEBT}
 
 
 @pytest.mark.parametrize(
@@ -366,6 +420,17 @@ def test_a_late_message_forgets_and_tells(memory: Memory, late) -> None:
     memory.say(JOB, SISTER)
     assert late(1, "My sister's in Porto. Forget my job search.", [SISTER, "The user has a sister.", FORGET_JOB])
     assert memory.recalled() == {JOB: True, SISTER: False, FORGET_JOB: False, "The user has a sister.": False}
+    assert matched(memory) == {FORGET_JOB}
+
+
+def test_late_request_that_missed_stays_unmatched_after_a_list_mark(memory: Memory, late) -> None:
+    memory.say(SISTER, JOB)
+    late(1, FORGET_JOB, [FORGET_JOB])
+    assert memory.recalled()[JOB] is False
+    listed = MemoryList(memory.folder)
+    job = next(m for m in listed.list()["memories"] if m["content"] == JOB)
+    assert listed.forget(job["id"])["forgotten"]
+    assert not matched(memory)
 
 
 def test_a_late_message_brings_nothing_back(memory: Memory, late) -> None:

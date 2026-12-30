@@ -13,7 +13,7 @@ import mcp.server.lowlevel
 import mcp.server.stdio
 import mcp.types as types
 from skink_memory.engine.heams_api.api import BaseMemorySystem
-from skink_memory.engine.forgotten import FORGOTTEN_META_KEY, forgotten_messages
+from skink_memory.engine.forgotten import FORGOTTEN_META_KEY, MATCHED_FORGET, forgotten_messages
 from skink_memory.engine.design.retain.lifecycle import (
     NOT_JUDGED,
     NOT_JUDGED_BUT_FORGOT,
@@ -226,6 +226,8 @@ def _parse_rendered_entry(rendered: str, *, with_source: bool = False) -> dict[s
         entry["source"] = derived_from["content"]
     if FORGOTTEN_META_KEY in metadata:
         entry["forgotten"] = True
+    if metadata.get(MATCHED_FORGET) is True:
+        entry["matched_forget"] = True
     if CHECKED_META_KEY in metadata:
         entry["checked"] = True
     return entry

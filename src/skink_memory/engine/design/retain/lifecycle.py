@@ -317,7 +317,11 @@ def _meet_what_came_since(
                 canonical_store.records[position] = record.model_copy(update=changes)
 
     def link(news: CanonicalMemoryRecord) -> None:
-        put(news.id, metadata=_news_metadata(canonical_store, news.metadata, {late.id}))
+        metadata = _news_metadata(canonical_store, news.metadata, {late.id})
+        # A request can arrive before the fact it marks.
+        if forgotten.is_request(news):
+            metadata[forgotten.MATCHED_FORGET] = True
+        put(news.id, metadata=metadata)
 
     def hidden(record: CanonicalMemoryRecord) -> bool:
         return CHECKED_ONLY.get() and CHECKED_META_KEY not in record.metadata
@@ -430,7 +434,7 @@ def _meet_what_came_since(
 
 
 def _mark_forgotten(
-    canonical_store: CanonicalMemoryStoreState, request_id: str, sequence: int
+    canonical_store: CanonicalMemoryStoreState, request_id: str, sequence: int, *, repeated: bool = False
 ) -> None:
     """Marks what a request to forget is news about (SKK-578). An earlier
     request isn't something to forget."""
@@ -439,15 +443,15 @@ def _mark_forgotten(
         return
     about = set(request.metadata.get(same_thing.NEWS_ABOUT_META_KEY) or ())
     about = _not_since(canonical_store, about, request.model_copy(update={"sequence": sequence}))
-    forgotten.mark(
-        canonical_store,
-        {
-            record.id
-            for record in canonical_store.records
-            if record.id in about and not forgotten.is_request(record)
-        },
-        at=said_at(request.metadata),
-    )
+    # Include active targets already marked from the list. mark() only
+    # returns the IDs whose marks changed this time.
+    targets = {
+        r.id for r in canonical_store.records
+        if r.id in about and r.status == "active" and not forgotten.is_request(r)
+    }
+    marked = forgotten.mark(canonical_store, targets, at=said_at(request.metadata))
+    if marked or not repeated:
+        request.metadata[forgotten.MATCHED_FORGET] = bool(targets)
 
 
 def _mark_repeated(
@@ -460,21 +464,23 @@ def _mark_repeated(
     now or in the same words before. A late one leaves what the user said again
     or restored since. Returns whether there was any."""
     typed = said_at(metadata)
-    repeats = [fact for fact in memories if any(repeats_request(fact, m) for m in memories)]
+    repeats = [(fact, m) for fact in memories for m in memories if repeats_request(fact, m)]
     if not repeats:
         return False
-    return bool(
-        forgotten.mark(
-            canonical_store,
-            {
-                record.id
-                for record in canonical_store.records
-                if (typed == float("-inf") or forgotten.stands_since(record) <= typed)
-                and any(runtime._is_duplicate(fact, [record]) for fact in repeats)
-            },
-            at=typed,
-        )
-    )
+    records = canonical_store.records
+    matches = [
+        (r.id, m) for r in records if r.status == "active"
+        and (typed == float("-inf") or forgotten.stands_since(r) <= typed)
+        for fact, m in repeats if runtime._is_duplicate(fact, [r])
+    ]
+    marked = forgotten.mark(canonical_store, {key for key, _ in matches}, at=typed)
+    requests = {m for _, m in matches}
+    for record in records:
+        if record.status != "active" or not typed_by_user(record.metadata):
+            continue
+        if forgotten.is_request(record) and any(runtime._is_duplicate(m, [record]) for m in requests):
+            record.metadata[forgotten.MATCHED_FORGET] = True
+    return bool(marked)
 
 
 def _like_typed(
@@ -899,7 +905,7 @@ class RetainLifecycle:
                     ask=model_answers,
                     sequence=raw_record.sequence,
                 )
-                _mark_forgotten(canonical_store, record.id, raw_record.sequence)
+                _mark_forgotten(canonical_store, record.id, raw_record.sequence, repeated=True)
             # Nothing was compared with it while it was forgotten, so a request
             # typed since can be about it too, without being linked to it.
             newer = _newer(canonical_store, raw_record.metadata) if LATE.get() else []

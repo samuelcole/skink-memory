@@ -21,7 +21,7 @@ There are two ways to mark one:
 - **`memory_forget`** marks the one memory whose `id` you give.
 - **A typed request**, such as "Forget what I said about Biscuit.", marks the memories it's about. Without a model, only English requests are understood.
 
-**A typed request leaves the name behind.** It's saved as a memory of its own, "The user asked to forget Biscuit.", and that one isn't marked. `recall` can return it, so a program that leaves out only marked memories still passes the name to its model. `memory_list` leaves it out.
+**A typed request leaves the name behind.** It's saved as a memory of its own, "The user asked to forget Biscuit.", and that one isn't marked. `recall` returns it with `matched_forget: true` if it matched a fact, even one already marked. One match is enough: if the same request missed another fact, the model may see that fact without the warning. Leave those requests out of automatic prompts too, even after the person says the fact again. An unmatched request can be the only sign the person asked. For older requests without a recorded outcome, only an existing link to a still-marked fact gives the flag. A missing link or a fact since restored can leave the name in the prompt. `memory_list` leaves all requests out.
 
 `memory_restore` takes the mark off, if your program kept the memory's `id`: `memory_list` won't give it to you again. So does typing the memory again in the same words, in a message typed after it was forgotten. If the order can't be told, it stays forgotten. The mark covers one memory: another that says the same thing in other words isn't affected.
 
