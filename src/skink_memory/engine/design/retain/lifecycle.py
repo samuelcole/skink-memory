@@ -288,6 +288,29 @@ def _already_there(
     return {fact for fact in facts if _normalized_text(fact) in there}
 
 
+def _already_said(
+    runtime: RetainRuntime, new: CanonicalMemoryRecord, saved: list[CanonicalMemoryRecord]
+) -> bool:
+    """Discard a paraphrase only when a saved fact covers everything it says."""
+    config = runtime.config.consolidation.model_copy(update={
+        "cluster_system_prompt": (
+            "These records are extractions from the same message. The first is a "
+            "new extraction. If a later record in this list already states the "
+            "same fact, even in different words, and the first adds no detail, "
+            "return duplicate and give the id of that saved record as canonical_id. "
+            "If the first has any detail not stated by that record, including a "
+            "different qualifier, value, or time, return related."
+        ),
+    })
+    try:
+        verdict = consolidation.judge_cluster(config, [new, *saved])
+    except Exception:
+        # A failure to compare facts must neither discard one nor stand in
+        # for the answer to the separate request to forget.
+        return False
+    return verdict.relationship == "duplicate" and any(r.id == verdict.canonical_id for r in saved)
+
+
 class _NobodyCanTell(Exception):
     """No model answered whether the user asked to forget a late fact."""
 
@@ -987,6 +1010,21 @@ class RetainLifecycle:
                     )
                 except _NobodyCanTell:
                     return not_judged()
+        # On an unfinished mixed message, compare new wording with facts
+        # already saved from that message, not merely with the nearest match.
+        # Provenance alone isn't enough: the next extraction can find a fact
+        # the first one missed. Don't show marked or unchecked memories to a
+        # model that wouldn't see them in the ordinary comparison.
+        same_message_facts = []
+        if dedup_enabled and any(requests) and not LATE.get() and model_enabled:
+            same_message_facts = [
+                record for record in canonical_store.records
+                if record.status == "active"
+                and not forgotten.is_request(record)
+                and not forgotten.is_marked(record)
+                and _said_in(record.metadata, raw_record.metadata)
+                and (not CHECKED_ONLY.get() or (checked and record.id not in unchecked))
+            ]
         projected = [
             (index, memory, candidate_result)
             for index, (memory, candidate_result) in enumerate(zip(memories, candidate_results))
@@ -1007,6 +1045,7 @@ class RetainLifecycle:
         newer_ids = {record.id for record in newer}
         superseded_ids: list[str] = []
         consolidation_reason: str | None = None
+        written = 0
         for index, memory, candidate_result in projected:
             canonical_record = runtime._canonical_projector.project(raw_record)
             if title:
@@ -1025,6 +1064,10 @@ class RetainLifecycle:
             if checked:
                 metadata = {**canonical_record.metadata, CHECKED_META_KEY: True}
                 canonical_record = canonical_record.model_copy(update={"metadata": metadata})
+            if same_message_facts and not requests[index]:
+                if _already_said(runtime, canonical_record, same_message_facts):
+                    continue
+            written += 1
             if newer_ids:
                 # Where it would be had it arrived in time.
                 place = 1 + max(
@@ -1042,6 +1085,7 @@ class RetainLifecycle:
                     (record, score)
                     for record, score in candidate_result.ranked
                     if not forgotten.is_request(record) and record.id not in newer_ids
+                    and record not in same_message_facts
                 ),
                 (None, 0.0),
             )
@@ -1144,7 +1188,7 @@ class RetainLifecycle:
             message=message,
             status="success",
             raw_write_count=1,
-            canonical_write_count=len(projected),
+            canonical_write_count=written,
             stored_raw_count=len(raw_store.records),
             stored_canonical_count=len(canonical_store.records),
             temporal_result=temporal_result,
