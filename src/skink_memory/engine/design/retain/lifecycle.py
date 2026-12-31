@@ -514,12 +514,12 @@ class RetainLifecycle:
         *,
         ask: bool,
         sequence: int,
-    ) -> bool:
+    ) -> tuple[bool, bool]:
         """Skink: keeps, on what the user just said, which earlier memories it
         is news about, so it can lead them at recall: those the model picks
         from the ones `alike`, if it's to be asked, and, for a request to
         forget someone, all that name them. Returns whether the model may be
-        asked again: `ask`, unless it just failed."""
+        asked again, and whether a link question went unanswered."""
         # `new` itself is superseded when it only repeats an earlier memory.
         position = next(
             (
@@ -530,7 +530,7 @@ class RetainLifecycle:
             None,
         )
         if position is None:
-            return ask
+            return ask, False
         # A repeat keeps the original record, but the same-message exception
         # belongs to the message being processed, not the first request.
         new = canonical_store.records[position].model_copy(update={"sequence": sequence})
@@ -554,6 +554,7 @@ class RetainLifecycle:
             except Exception:
                 # Fail open, as above: unlinked, it ranks by its own score.
                 ask = False
+        unanswered = bool(alike) and not ask
         # "Ann Arbor" isn't Ann. No model is shown what's forgotten already.
         still = _not_since(canonical_store, {record.id for record in perhaps} - about, new)
         # Keep the newer request's time for already forgotten names. Otherwise
@@ -582,7 +583,7 @@ class RetainLifecycle:
         canonical_store.records[position] = record.model_copy(
             update={"metadata": _news_metadata(canonical_store, record.metadata, about)}
         )
-        return ask
+        return ask, unanswered or (bool(perhaps) and not ask)
 
     def __init__(
         self, *, similarity_floor: float, keep_judge: KeepJudgeConfig | None = None
@@ -846,8 +847,19 @@ class RetainLifecycle:
         repeated_ids = {
             record.id for record in known if any(runtime._is_duplicate(m, [record]) for m in memories)
         }
-        model_answers = not isinstance(judged, RulesVerdict)
+        model_enabled = not isinstance(judged, RulesVerdict)
+        model_answers = model_enabled
         checked = judged is not None and model_answers and not judged.secrets
+
+        def link_news(record: CanonicalMemoryRecord, alike: list[CanonicalMemoryRecord]) -> None:
+            nonlocal model_answers, unjudged
+            model_answers, unanswered = self._link_news(
+                runtime, canonical_store, record, alike, ask=model_answers, sequence=raw_record.sequence
+            )
+            # Keep any links we could make, but leave the message ID open if
+            # a forget still needs an answer. Ordinary news can stay unlinked.
+            if model_enabled and unanswered and forgotten.is_request(record):
+                unjudged = True
         unchecked = {
             record.id
             for record in canonical_store.records
@@ -956,14 +968,7 @@ class RetainLifecycle:
             # message says again has its time: that isn't what it asks to forget.
             for record in asked_again:
                 index = next(i for i, m in enumerate(memories) if runtime._is_duplicate(m, [record]))
-                model_answers = self._link_news(
-                    runtime,
-                    canonical_store,
-                    record,
-                    ask_about(index, shown_with(index), []),
-                    ask=model_answers,
-                    sequence=raw_record.sequence,
-                )
+                link_news(record, ask_about(index, shown_with(index), []))
                 _mark_forgotten(canonical_store, record.id, raw_record.sequence, repeated=True)
             # Nothing was compared with it while it was forgotten, so a request
             # typed since can be about it too, without being linked to it.
@@ -1089,15 +1094,7 @@ class RetainLifecycle:
                     superseded_ids.extend(verdict_outcome.superseded_ids)
                     consolidation_reason = verdict_outcome.reason or consolidation_reason
             if typed_by_user(canonical_record.metadata):
-                model_answers = self._link_news(
-                    runtime,
-                    canonical_store,
-                    canonical_record,
-                    ask_about(index, shown, superseded_ids),
-                    # A model that just failed isn't made to time out again.
-                    ask=model_answers,
-                    sequence=raw_record.sequence,
-                )
+                link_news(canonical_record, ask_about(index, shown, superseded_ids))
                 _mark_forgotten(canonical_store, canonical_record.id, raw_record.sequence)
             # What the message itself asks to forget is marked below, and shown
             # to no model.

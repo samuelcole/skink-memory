@@ -21,7 +21,9 @@ from conftest import mcp_client
 from mcp.shared.memory import create_connected_server_and_client_session
 from skink_memory.agent_maps import AgentMapStore
 from skink_memory.backends import DEFAULT_EMBEDDING, engine_config
+from skink_memory.engine import forgotten, model_calls, recall_strategies
 from skink_memory.engine.milamem import MilaMemMemorySystem
+from skink_memory.sampling import ClientModel
 from skink_memory.server import build_server
 
 FIRST = "My favourite colour is green."
@@ -264,6 +266,96 @@ async def test_the_user_can_supersede_what_a_page_said(tmp_path):
     records = _records(tmp_path)
     assert records[SECOND]["status"] == "active"
     assert records[FIRST]["status"] == "superseded"
+
+
+@pytest.mark.parametrize(
+    "case", ["refused", "invalid answer", "mixed", "longer name", "no answer", "ordinary"]
+)
+async def test_retain_with_an_unanswered_link_question(tmp_path, monkeypatch, case):
+    """Use the same sampling error Stop sends, or fail to parse a model reply."""
+    monkeypatch.setattr(
+        recall_strategies, "embed_texts", lambda model, texts: [[1.0, 0.0] for _ in texts]
+    )
+    name = case == "longer name"
+    old = "Ann Smith is the user's dentist." if name else "The user collects teapots."
+    request = "The user asked to forget Ann." if name else "The user asked to forget the teapots."
+    extra = "The user keeps bees."
+    words = {
+        "longer name": "Forget Ann.",
+        "mixed": "Forget the teapots. I keep bees.",
+        "ordinary": "I keep bees.",
+    }.get(case, "Forget the teapots.")
+    facts = [extra] if case == "ordinary" else [request, extra] if case == "mixed" else [request]
+    target_question = "SameNameVerdict" if name else "SameThingVerdict"
+    questions = []
+    offline = True
+
+    async def answer(_, params):
+        system = params.systemPrompt or ""
+        text = params.messages[-1].content.text
+        if _asks_whether_to_keep(system):
+            return _reply(json.dumps({"keep": True, "facts": [old] if old in text else facts}))
+        if target_question in system and facts[0] in text:
+            questions.append(text)
+            if offline:
+                if case == "invalid answer":
+                    return _reply("No verdict.")
+                return types.ErrorData(code=-32603, message="Sampling unavailable")
+            verdict = {"longer_names": ["Ann Smith"], "same": [1]} if name else {
+                "new_is_about": "teapots", "something_else": [], "still_true": [], "changed": [1],
+            }
+            return _reply(json.dumps(verdict))
+        if _asks_what_it_is_news_about(system):
+            return _reply(NEWS_ABOUT_NOTHING)
+        return _reply(json.dumps({"relationship": "unrelated"}))
+
+    memory = MilaMemMemorySystem(
+        config=engine_config(llm="client", embedding=DEFAULT_EMBEDDING), storage_dir=tmp_path
+    )
+    client_model = ClientModel(timeout_s=5)
+    monkeypatch.setattr(model_calls, "_client_completer", client_model.complete)
+    server = build_server(memory, AgentMapStore(tmp_path), client_model)
+    async with create_connected_server_and_client_session(server, sampling_callback=answer) as session:
+        old_meta = _provenance() | {"at": "2026-12-01T10:00:00Z"}
+        saved = await session.call_tool("retain", {"content": old}, meta={"skink/provenance": old_meta})
+        assert saved.structuredContent == {"stored": True}
+        meta = {
+            "skink/provenance": old_meta | {"at": "2026-12-01T10:01:00Z"},
+            "skink/turn_id": "1" * 32,
+        }
+
+        async def send(*, late=False):
+            result = await session.call_tool("retain", {"content": words, "late": late}, meta=meta)
+            assert not result.isError
+            return result.structuredContent
+
+        first = await send()
+        assert len(questions) == 1 and old in questions[0]
+        assert not forgotten.is_marked(memory._load_canonical_store().records[0])
+        retryable = {"stored": False, "reason": "Not judged yet: no model answered. Whoever it names is forgotten.", "forgot": True}
+        if case == "ordinary":
+            assert first == await send(late=True) == {"stored": True}
+            assert len(questions) == 1
+            return
+        assert first == retryable
+        if case == "no answer":
+            # Each retry is a new client call. Every call finishes after one
+            # refused question; the service doesn't retry sampling by itself.
+            assert await send(late=True) == retryable
+            assert await send(late=True) == retryable
+            assert len(questions) == 3
+            assert not forgotten.is_marked(memory._load_canonical_store().records[0])
+        else:
+            offline = False
+            assert await send(late=True) == {"stored": True}
+            assert await send(late=True) == {"stored": True}
+            assert len(questions) == 2 and old in questions[1]
+            assert forgotten.is_marked(memory._load_canonical_store().records[0])
+
+    kept = [record.content for record in memory._load_canonical_store().records if record.status == "active"]
+    assert kept.count(request) == 1
+    if case == "mixed":
+        assert kept.count(extra) == 1
 
 
 class RawClient:
