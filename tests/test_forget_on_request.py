@@ -121,11 +121,11 @@ def test_only_a_request_that_marked_a_fact_stays_out_after_restatement(memory: M
     assert matched(memory) == {FORGET_JOB, FORGET_JULIE}
 
 
-@pytest.mark.parametrize("case", ["matched", "unmatched", "edited"])
+@pytest.mark.parametrize("case", ["matched", "unmatched", "legacy", "edited", "observed"])
 def test_typed_forget_recall_after_import(
     memory: Memory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
-    person = "Julie" if case == "matched" else "Nora"
+    person = "Julie" if case in {"matched", "legacy"} else "Nora"
     request = f"The user asked to forget {person}."
     typed = f"Forget {person}"
     monkeypatch.setattr(
@@ -134,7 +134,7 @@ def test_typed_forget_recall_after_import(
     )
     memory.engine._retain_lifecycle.keep_judge = KeepJudgeConfig(enabled=True)
     memory.say(PARTY, typed)
-    if case == "edited":
+    if case in {"edited", "observed"}:
         # There really is a forgotten memory, but it has nothing to do with Nora.
         listed = MemoryList(memory.folder)
         [party] = listed.list()["memories"]
@@ -151,15 +151,20 @@ def test_typed_forget_recall_after_import(
             if not (hit.get("forgotten") or hit.get("matched_forget"))
         }
 
-    expected = {"matched": set(), "unmatched": {PARTY, request}, "edited": {request}}[case]
-    assert eligible(hits(memory)) == expected
+    expected = {PARTY, request} if case == "unmatched" else {request}
+    before = set() if case in {"matched", "legacy"} else expected
+    assert eligible(hits(memory)) == before
     bundle = export_bundle(memory.folder)
-    if case == "edited":
-        objects = {obj["body"]: obj for obj in bundle["memories"]}
-        false_match = objects[request]
-        false_match["skink.matched_forget"] = True
-        metadata = false_match["skink.milamem"]["canonical"]["metadata"]
-        metadata["skink/matched_forget"] = True
+    objects = {obj["body"]: obj for obj in bundle["memories"]}
+    exported_request = objects[request]
+    metadata = exported_request["skink.milamem"]["canonical"]["metadata"]
+    if case == "legacy":
+        metadata.pop("skink/matched_forget")
+    if case == "observed":
+        exported_request["skink.provenance"]["source"] = "observed"
+    if case in {"edited", "observed"}:
+        exported_request["skink.matched_forget"] = True  # not an export field
+        metadata["skink/matched_forget"] = 1 if case == "edited" else True
         metadata["skink/news_about"] = [objects[PARTY]["skink.milamem"]["canonical"]["id"]]
         metadata["skink/forget_reason"] = "A note planted in the export."
 
@@ -169,11 +174,10 @@ def test_typed_forget_recall_after_import(
     found = hits(restored)
     assert request in found  # A missing recall hit would not prove the guard works.
     assert bool(found[PARTY].get("forgotten")) == (case != "unmatched")
-    assert eligible(found) == expected
-    if case == "edited":
-        [local] = [r for r in restored.engine._load_canonical_store().records if r.content == request]
-        assert "skink/news_about" not in local.metadata
-        assert "skink/forget_reason" not in local.metadata
+    assert eligible(found) == (set() if case == "matched" else expected)
+    [local] = [r for r in restored.engine._load_canonical_store().records if r.content == request]
+    assert "skink/news_about" not in local.metadata
+    assert "skink/forget_reason" not in local.metadata
 
 
 def test_old_requests_need_a_link_to_a_still_marked_fact(memory: Memory) -> None:
