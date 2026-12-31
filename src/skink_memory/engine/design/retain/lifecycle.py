@@ -288,27 +288,15 @@ def _already_there(
     return {fact for fact in facts if _normalized_text(fact) in there}
 
 
-def _already_said(
-    runtime: RetainRuntime, new: CanonicalMemoryRecord, saved: list[CanonicalMemoryRecord]
-) -> bool:
-    """Discard a paraphrase only when a saved fact covers everything it says."""
-    config = runtime.config.consolidation.model_copy(update={
-        "cluster_system_prompt": (
-            "These records are extractions from the same message. The first is a "
-            "new extraction. If a later record in this list already states the "
-            "same fact, even in different words, and the first adds no detail, "
-            "return duplicate and give the id of that saved record as canonical_id. "
-            "If the first has any detail not stated by that record, including a "
-            "different qualifier, value, or time, return related."
-        ),
-    })
-    try:
-        verdict = consolidation.judge_cluster(config, [new, *saved])
-    except Exception:
-        # A failure to compare facts must neither discard one nor stand in
-        # for the answer to the separate request to forget.
-        return False
-    return verdict.relationship == "duplicate" and any(r.id == verdict.canonical_id for r in saved)
+_RETRY_COMPARISON = (
+    "These two records are extractions from the same message. The first is new; "
+    "the second was already saved. If the saved record says everything the new "
+    "one says, even in different words, return duplicate with the saved id as "
+    "canonical_id. If the new one says everything the saved one says and adds "
+    "detail, return duplicate with the new id. If they contradict each other, "
+    "return conflict with the new id. Otherwise return related: don't remove "
+    "a fact with a distinct detail, qualifier, or time."
+)
 
 
 class _NobodyCanTell(Exception):
@@ -488,6 +476,8 @@ def _mark_repeated(
     canonical_store: CanonicalMemoryStoreState,
     memories: list[str],
     metadata: dict[str, Any],
+    *,
+    paraphrases: dict[str, str] | None = None,
 ) -> bool:
     """Marks what a message asks to forget and states in the same breath, just
     now or in the same words before. A late one leaves what the user said again
@@ -500,7 +490,8 @@ def _mark_repeated(
     matches = [
         (r.id, m) for r in records if r.status == "active"
         and (typed == float("-inf") or forgotten.stands_since(r) <= typed)
-        for fact, m in repeats if runtime._is_duplicate(fact, [r])
+        for fact, m in repeats
+        if r.id == (paraphrases or {}).get(fact) or runtime._is_duplicate(fact, [r])
     ]
     marked = forgotten.mark(canonical_store, {key for key, _ in matches}, at=typed)
     requests = {m for _, m in matches}
@@ -1015,16 +1006,8 @@ class RetainLifecycle:
         # Provenance alone isn't enough: the next extraction can find a fact
         # the first one missed. Don't show marked or unchecked memories to a
         # model that wouldn't see them in the ordinary comparison.
-        same_message_facts = []
-        if dedup_enabled and any(requests) and not LATE.get() and model_enabled:
-            same_message_facts = [
-                record for record in canonical_store.records
-                if record.status == "active"
-                and not forgotten.is_request(record)
-                and not forgotten.is_marked(record)
-                and _said_in(record.metadata, raw_record.metadata)
-                and (not CHECKED_ONLY.get() or (checked and record.id not in unchecked))
-            ]
+        retry_facts = dedup_enabled and any(requests) and not LATE.get() and model_enabled
+        prior_ids = {record.id for record in canonical_store.records} if retry_facts else set()
         projected = [
             (index, memory, candidate_result)
             for index, (memory, candidate_result) in enumerate(zip(memories, candidate_results))
@@ -1045,7 +1028,7 @@ class RetainLifecycle:
         newer_ids = {record.id for record in newer}
         superseded_ids: list[str] = []
         consolidation_reason: str | None = None
-        written = 0
+        paraphrases: dict[str, str] = {}
         for index, memory, candidate_result in projected:
             canonical_record = runtime._canonical_projector.project(raw_record)
             if title:
@@ -1064,10 +1047,6 @@ class RetainLifecycle:
             if checked:
                 metadata = {**canonical_record.metadata, CHECKED_META_KEY: True}
                 canonical_record = canonical_record.model_copy(update={"metadata": metadata})
-            if same_message_facts and not requests[index]:
-                if _already_said(runtime, canonical_record, same_message_facts):
-                    continue
-            written += 1
             if newer_ids:
                 # Where it would be had it arrived in time.
                 place = 1 + max(
@@ -1085,58 +1064,74 @@ class RetainLifecycle:
                     (record, score)
                     for record, score in candidate_result.ranked
                     if not forgotten.is_request(record) and record.id not in newer_ids
-                    and record not in same_message_facts
                 ),
                 (None, 0.0),
             )
 
-            # judge_cluster (same one consolidate() uses) is the sole authority
-            # on duplicate/conflict/unrelated once the floor is cleared.
+            saved = []
+            if prior_ids and not requests[index]:
+                saved = [
+                    record for record in canonical_store.records
+                    if record.id in prior_ids and record.id not in repeated_ids
+                    and record.status == "active"
+                    and not forgotten.is_request(record)
+                    and not forgotten.is_marked(record)
+                    and _said_in(record.metadata, raw_record.metadata)
+                    and (not CHECKED_ONLY.get() or (checked and record.id not in unchecked))
+                ]
+            config = runtime.config.consolidation
+            if saved:
+                likeness = runtime._likeness([memory], saved)
+                closest = saved[likeness.index(max(likeness))]
+                config = config.model_copy(update={"cluster_system_prompt": _RETRY_COMPARISON})
+            verdict = None
             if (
-                dedup_enabled
-                and not requests[index]
-                and closest is not None
-                and closeness >= self.similarity_floor
-                # Skink: this message may already have replaced or repeated it.
-                and closest.id not in superseded_ids
-                and closest.id not in repeated_ids
-                and closest.id in shown
+                dedup_enabled and not requests[index] and closest is not None
+                and (saved or (
+                    closeness >= self.similarity_floor and closest.id in shown
+                    # This message may already have replaced or repeated it.
+                    and closest.id not in superseded_ids and closest.id not in repeated_ids
+                ))
             ):
                 judged_group = [canonical_record, closest]
                 try:
-                    verdict = consolidation.judge_cluster(
-                        runtime.config.consolidation, judged_group
-                    )
+                    verdict = consolidation.judge_cluster(config, judged_group)
                 except Exception:
-                    # Fail open: an LLM outage shouldn't block retain().
-                    verdict = None
-                    model_answers = False
-                # Skink: a verdict for the older memory would hide what the user
-                # just said, so both stay. What they ask to forget in the same
-                # breath replaces nothing: "Forget that I live in Harrow."
+                    # A retry comparison cannot answer the separate forget
+                    # question, nor stand in for a refusal of that question.
+                    if not saved:
+                        model_answers = False
+            # Skink: a verdict for the older memory would hide what the user
+            # just said, so both stay. What they ask to forget in the same
+            # breath replaces nothing: "Forget that I live in Harrow."
+            if (
+                verdict is not None
+                and verdict.relationship == "conflict"
+                and (
+                    verdict.canonical_id != canonical_record.id
+                    or any(repeats_request(memory, m) for m in memories)
+                )
+                and typed_by_user(canonical_record.metadata)
+            ):
+                verdict = None
+            if verdict is not None:
+                record_index_by_id = {
+                    record.id: index
+                    for index, record in enumerate(canonical_store.records)
+                }
+                verdict_outcome = _apply_verdict(
+                    judged_group,
+                    verdict,
+                    store_records=canonical_store.records,
+                    record_index_by_id=record_index_by_id,
+                )
+                superseded_ids.extend(verdict_outcome.superseded_ids)
+                consolidation_reason = verdict_outcome.reason or consolidation_reason
                 if (
-                    verdict is not None
-                    and verdict.relationship == "conflict"
-                    and (
-                        verdict.canonical_id != canonical_record.id
-                        or any(repeats_request(memory, m) for m in memories)
-                    )
-                    and typed_by_user(canonical_record.metadata)
+                    saved and verdict.relationship == "duplicate"
+                    and canonical_record.id in verdict_outcome.superseded_ids
                 ):
-                    verdict = None
-                if verdict is not None:
-                    record_index_by_id = {
-                        record.id: index
-                        for index, record in enumerate(canonical_store.records)
-                    }
-                    verdict_outcome = _apply_verdict(
-                        judged_group,
-                        verdict,
-                        store_records=canonical_store.records,
-                        record_index_by_id=record_index_by_id,
-                    )
-                    superseded_ids.extend(verdict_outcome.superseded_ids)
-                    consolidation_reason = verdict_outcome.reason or consolidation_reason
+                    paraphrases[memory] = judged_group[1].id
             if typed_by_user(canonical_record.metadata):
                 link_news(canonical_record, ask_about(index, shown, superseded_ids))
                 _mark_forgotten(canonical_store, canonical_record.id, raw_record.sequence)
@@ -1176,7 +1171,7 @@ class RetainLifecycle:
                 superseded_ids.remove(record.id)
 
         if typed:
-            _mark_repeated(runtime, canonical_store, memories, raw_record.metadata)
+            _mark_repeated(runtime, canonical_store, memories, raw_record.metadata, paraphrases=paraphrases)
         raw_store.records.append(raw_record)
         message = NOT_JUDGED_BUT_FORGOT if unjudged else "Successfully saved to memory."
         if not unjudged:
@@ -1188,7 +1183,7 @@ class RetainLifecycle:
             message=message,
             status="success",
             raw_write_count=1,
-            canonical_write_count=written,
+            canonical_write_count=len(projected),
             stored_raw_count=len(raw_store.records),
             stored_canonical_count=len(canonical_store.records),
             temporal_result=temporal_result,
