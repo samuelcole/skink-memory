@@ -1080,27 +1080,41 @@ class RetainLifecycle:
                     and (not CHECKED_ONLY.get() or (checked and record.id not in unchecked))
                 ]
             config = runtime.config.consolidation
+            verdict = None
+            retried = None
             if saved:
                 likeness = runtime._likeness([memory], saved)
-                closest = saved[likeness.index(max(likeness))]
-                config = config.model_copy(update={"cluster_system_prompt": _RETRY_COMPARISON})
-            verdict = None
+                retried = saved[likeness.index(max(likeness))]
+                judged_group = [canonical_record, retried]
+                try:
+                    answer = consolidation.judge_cluster(
+                        config.model_copy(update={"cluster_system_prompt": _RETRY_COMPARISON}),
+                        judged_group,
+                    )
+                except Exception:
+                    # No answer here doesn't stand in for a refusal of the
+                    # separate question about the request to forget.
+                    pass
+                else:
+                    if (
+                        answer.relationship in ("duplicate", "conflict")
+                        and answer.canonical_id in (canonical_record.id, retried.id)
+                    ):
+                        verdict = answer
+            retry_match = verdict is not None
+            # A different fact can still repeat or correct an older memory.
+            # Don't ask about the same pair twice.
             if (
-                dedup_enabled and not requests[index] and closest is not None
-                and (saved or (
-                    closeness >= self.similarity_floor and closest.id in shown
-                    # This message may already have replaced or repeated it.
-                    and closest.id not in superseded_ids and closest.id not in repeated_ids
-                ))
+                not retry_match and dedup_enabled and not requests[index]
+                and closest is not None and (retried is None or closest.id != retried.id)
+                and closeness >= self.similarity_floor and closest.id in shown
+                and closest.id not in superseded_ids and closest.id not in repeated_ids
             ):
                 judged_group = [canonical_record, closest]
                 try:
                     verdict = consolidation.judge_cluster(config, judged_group)
                 except Exception:
-                    # A retry comparison cannot answer the separate forget
-                    # question, nor stand in for a refusal of that question.
-                    if not saved:
-                        model_answers = False
+                    model_answers = False
             # Skink: a verdict for the older memory would hide what the user
             # just said, so both stay. What they ask to forget in the same
             # breath replaces nothing: "Forget that I live in Harrow."
@@ -1128,7 +1142,7 @@ class RetainLifecycle:
                 superseded_ids.extend(verdict_outcome.superseded_ids)
                 consolidation_reason = verdict_outcome.reason or consolidation_reason
                 if (
-                    saved and verdict.relationship == "duplicate"
+                    retry_match and verdict.relationship == "duplicate"
                     and canonical_record.id in verdict_outcome.superseded_ids
                 ):
                     paraphrases[memory] = judged_group[1].id

@@ -78,7 +78,10 @@ async def test_unflagged_retry_keeps_one_wording_and_does_not_drop_a_distinct_fa
             assert (new_detail in {r.content for r in active}) == (attempt > 1)
 
 
-@pytest.mark.parametrize("case", ["forget", "conflict", "fuller", "unchecked", "marked", "no answer", "bad ID"])
+@pytest.mark.parametrize("case", [
+    "forget", "conflict", "fuller", "unchecked", "marked", "no answer", "bad ID",
+    "older conflict", "older repeat",
+])
 async def test_retry_comparison(tmp_path, monkeypatch, case):
     old = "The user collects teapots."
     fact, retry = {
@@ -86,13 +89,23 @@ async def test_retry_comparison(tmp_path, monkeypatch, case):
         "conflict": ("The user keeps bees.", "The user does not keep bees."),
         "fuller": ("The user keeps bees.", "The user keeps bees in an orchard."),
     }.get(case, ("The user keeps bees.", "The user is a beekeeper."))
+    harrow = "The user lives in Harrow."
+    leeds = "The user lives in Leeds."
+    resides = "The user resides in Harrow."
+    older = case.startswith("older")
+    if older:
+        retry = leeds if case == "older conflict" else resides
     ask = (
         "The user asked to forget that they live in Harrow."
         if case == "forget" else "The user asked to forget the teapots."
     )
     monkeypatch.setattr(
         recall_strategies, "embed_texts",
-        lambda model, texts: [[1.0, 0.0] if t in (fact, retry) else [0.8, 0.6] for t in texts],
+        lambda model, texts: [
+            [0.0, 0.0, 1.0] if older and t in (harrow, retry) else
+            [1.0, 0.0, 0.0] if t in (fact, retry) else [0.8, 0.6, 0.0]
+            for t in texts
+        ],
     )
     attempt = 0
     extra_ask = "The user asked to forget their cups."
@@ -104,7 +117,7 @@ async def test_retry_comparison(tmp_path, monkeypatch, case):
         prompt = params.systemPrompt or ""
         text = params.messages[-1].content.text
         if "KeepVerdict" in prompt:
-            facts = [old] if not attempt else [fact if attempt == 1 else retry, ask]
+            facts = [harrow if harrow in text else old] if not attempt else [fact if attempt == 1 else retry, ask]
             if case == "no answer" and attempt == 2:
                 facts.append(extra_ask)
             return _reply(json.dumps({"keep": True, "facts": facts}))
@@ -118,8 +131,17 @@ async def test_retry_comparison(tmp_path, monkeypatch, case):
             if text.startswith(f"NEW: {extra_ask}\n"):
                 questions.append("extra")
             return _reply(NEWS_ABOUT_NOTHING)
+        if attempt == 2 and older and retry in text and harrow in text:
+            decisions.append(text)
+            new_id, old_id = _ids_in(params)[:2]
+            return _reply(json.dumps({
+                "relationship": "conflict" if case == "older conflict" else "duplicate",
+                "canonical_id": new_id if case == "older conflict" else old_id,
+            }))
         if attempt == 2 and fact in text and retry in text:
             decisions.append(text)
+            if older:
+                return _reply(json.dumps({"relationship": "related"}))
             new_id, saved_id = _ids_in(params)[:2]
             if case == "no answer":
                 return types.ErrorData(code=-32603, message="Sampling unavailable")
@@ -147,6 +169,11 @@ async def test_retry_comparison(tmp_path, monkeypatch, case):
     async with create_connected_server_and_client_session(server, sampling_callback=answer) as session:
         saved = await session.call_tool("retain", {"content": old}, meta={"skink/provenance": first_meta})
         assert saved.structuredContent == {"stored": True}
+        if older:
+            earlier = await session.call_tool("retain", {"content": harrow}, meta={
+                "skink/provenance": first_meta | {"at": "2026-12-01T10:00:30Z"},
+            })
+            assert earlier.structuredContent == {"stored": True}
         attempt = 1
         first = await session.call_tool("retain", {"content": words}, meta=meta)
         assert first.structuredContent["stored"] is False and first.structuredContent["forgot"] is True
@@ -169,6 +196,14 @@ async def test_retry_comparison(tmp_path, monkeypatch, case):
     records = {r.content: r for r in memory._load_canonical_store().records}
     if case in ("unchecked", "marked"):
         assert all(fact not in prompt for prompt in shown)
+    elif older:
+        assert records[fact].status == "active"
+        if case == "older conflict":
+            assert records[harrow].status == "superseded" and records[harrow].superseded_by == records[retry].id
+        else:
+            assert records[retry].status == "superseded" and records[retry].superseded_by == records[harrow].id
+        assert len(decisions) == 2
+        return
     else:
         assert len(decisions) == 1
     if case == "forget":
