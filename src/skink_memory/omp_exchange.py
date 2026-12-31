@@ -681,6 +681,7 @@ class _Importer:
             origin, identifier, _ = _identity(record, local_origin)
             self.by_identity.setdefault((origin, identifier), []).append(index)
         self.restoring_into_empty_store = restoring_into_empty_store
+        self.had_memories = bool(canonical_store.records)
         self.sequence = max(
             [r.sequence for r in raw_store.records] + [r.sequence for r in canonical_store.records], default=0
         )
@@ -857,9 +858,10 @@ class _Importer:
         record = append_record(
             self.raw_store, self.canonical_store, record_id, content, metadata, self._next_sequence(), status=status, deleted_at=deleted_at
         )
-        # Only withhold the imported request itself. Its saved links and
-        # reasons stay in the export envelope, never in local metadata.
-        if _exported_match(obj) and is_request(record):
+        # A merge can leave a copy of the fact here unmarked, so keep the
+        # request eligible for recall. A restore can withhold the request
+        # itself without copying its links or reasons into local metadata.
+        if not self.had_memories and _exported_match(obj) and is_request(record):
             record.metadata[MATCHED_FORGET] = True
         self.by_identity.setdefault((origin, obj["identifier"]), []).append(len(self.canonical_store.records) - 1)
         if content:

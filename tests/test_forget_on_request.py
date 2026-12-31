@@ -180,6 +180,43 @@ def test_typed_forget_recall_after_import(
     assert "skink/forget_reason" not in local.metadata
 
 
+@pytest.mark.parametrize("case", ["previous_import", "local_copy", "two_empty_stores"])
+def test_typed_forget_when_the_destination_may_already_know_the_fact(
+    memory: Memory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    def move(source: Memory, target: Memory) -> list[str]:
+        bundle = json.loads(json.dumps(export_bundle(source.folder)))
+        return [entry["outcome"] for entry in import_bundle(bundle, target.folder)]
+
+    memory.say(PARTY)
+    target = Memory(tmp_path / "target")
+    if case == "previous_import":
+        assert move(memory, target) == ["accepted"]
+    if case == "local_copy":
+        target.say(PARTY)
+
+    monkeypatch.setattr(
+        retain_lifecycle, "judge_keep",
+        lambda content, config: KeepVerdict(keep=True, facts=[{"Forget Julie": FORGET_JULIE}[content]]),
+    )
+    memory.engine._retain_lifecycle.keep_judge = KeepJudgeConfig(enabled=True)
+    memory.say("Forget Julie")
+    assert matched(memory) == {FORGET_JULIE}
+
+    outcomes = ["unchanged", "accepted"] if case == "previous_import" else ["accepted", "accepted"]
+    assert move(memory, target) == outcomes
+    if case == "two_empty_stores":
+        restored = Memory(tmp_path / "third")
+        assert move(target, restored) == ["accepted", "accepted"]
+        target = restored
+
+    hits = _handle_recall(target.engine, {"query": "Julie", "top_k": 10})["memories"]
+    [request] = [hit for hit in hits if hit["content"] == FORGET_JULIE]
+    old_fact_available = any(hit["content"] == PARTY and not hit.get("forgotten") for hit in hits)
+    assert old_fact_available == (case != "two_empty_stores")
+    assert bool(request.get("matched_forget")) == (case == "two_empty_stores")
+
+
 def test_old_requests_need_a_link_to_a_still_marked_fact(memory: Memory) -> None:
     memory.say(JOB, FORGET_JOB, FORGET_JULIE)
     store = memory.engine._load_canonical_store()

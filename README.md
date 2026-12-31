@@ -52,7 +52,7 @@ Type `quit`, start it again, and `list` still shows Lisbon. The client is [about
 - **Clearing browser history** can erase browsing memories, including the original words and the embedding cache. See [`memory_clear_browsing`](CONTRACT.md#the-persons-list). Copies already exported are separate.
 - **Forgetting** marks a memory. It doesn't erase it, and `recall` still returns it, marked, so your program has to leave it out. [What forgetting means](docs/forgetting.md) is worth reading before you promise anyone anything.
 - **Judging.** With `--llm client`, the server asks your program's own model, through MCP sampling, what's worth keeping, what repeats or contradicts what, and whether a message holds a password. With `--llm none` there's no model, and simple English rules decide. They turn away most questions and a few stock phrases, and keep the rest as typed. Contradictions aren't noticed, and **nothing looks for passwords**.
-- **Moving.** A store exports to and imports from the [Open Memory Protocol](https://github.com/The-AI-Disclosures-Project/Open-Memory-Protocol), an open format. If the export records that a typed request to forget matched, the request stays out of automatic AI prompts after import.
+- **Moving.** A store exports to and imports from the [Open Memory Protocol](https://github.com/The-AI-Disclosures-Project/Open-Memory-Protocol), an open format. When restoring into a store with no memories, a typed request to forget that the export records as matched stays out of automatic AI prompts.
 
 ## Put it in your own agent
 
