@@ -554,7 +554,7 @@ class RetainLifecycle:
             except Exception:
                 # Fail open, as above: unlinked, it ranks by its own score.
                 ask = False
-        unanswered = bool(alike) and not ask
+        unanswered = not ask and any(record.id not in about for record in alike)
         # "Ann Arbor" isn't Ann. No model is shown what's forgotten already.
         still = _not_since(canonical_store, {record.id for record in perhaps} - about, new)
         # Keep the newer request's time for already forgotten names. Otherwise

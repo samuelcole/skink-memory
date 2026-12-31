@@ -269,7 +269,7 @@ async def test_the_user_can_supersede_what_a_page_said(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "case", ["refused", "invalid answer", "mixed", "longer name", "no answer", "ordinary"]
+    "case", ["refused", "invalid answer", "mixed", "longer name", "partial name", "no answer", "ordinary"]
 )
 async def test_retain_with_an_unanswered_link_question(tmp_path, monkeypatch, case):
     """Use the same sampling error Stop sends, or fail to parse a model reply."""
@@ -277,11 +277,17 @@ async def test_retain_with_an_unanswered_link_question(tmp_path, monkeypatch, ca
         recall_strategies, "embed_texts", lambda model, texts: [[1.0, 0.0] for _ in texts]
     )
     name = case == "longer name"
-    old = "Ann Smith is the user's dentist." if name else "The user collects teapots."
-    request = "The user asked to forget Ann." if name else "The user asked to forget the teapots."
+    partial = case == "partial name"
+    old = {
+        "longer name": "Ann Smith is the user's dentist.",
+        "partial name": "Ann plays chess.",
+    }.get(case, "The user collects teapots.")
+    other = "The user meets their chess partner on Fridays."
+    request = "The user asked to forget Ann." if name or partial else "The user asked to forget the teapots."
     extra = "The user keeps bees."
     words = {
         "longer name": "Forget Ann.",
+        "partial name": "Forget Ann.",
         "mixed": "Forget the teapots. I keep bees.",
         "ordinary": "I keep bees.",
     }.get(case, "Forget the teapots.")
@@ -294,7 +300,8 @@ async def test_retain_with_an_unanswered_link_question(tmp_path, monkeypatch, ca
         system = params.systemPrompt or ""
         text = params.messages[-1].content.text
         if _asks_whether_to_keep(system):
-            return _reply(json.dumps({"keep": True, "facts": [old] if old in text else facts}))
+            kept = next(([said] for said in (old, other) if said in text), facts)
+            return _reply(json.dumps({"keep": True, "facts": kept}))
         if target_question in system and facts[0] in text:
             questions.append(text)
             if offline:
@@ -302,7 +309,8 @@ async def test_retain_with_an_unanswered_link_question(tmp_path, monkeypatch, ca
                     return _reply("No verdict.")
                 return types.ErrorData(code=-32603, message="Sampling unavailable")
             verdict = {"longer_names": ["Ann Smith"], "same": [1]} if name else {
-                "new_is_about": "teapots", "something_else": [], "still_true": [], "changed": [1],
+                "new_is_about": "chess partner" if partial else "teapots",
+                "something_else": [], "still_true": [], "changed": [1],
             }
             return _reply(json.dumps(verdict))
         if _asks_what_it_is_news_about(system):
@@ -319,6 +327,10 @@ async def test_retain_with_an_unanswered_link_question(tmp_path, monkeypatch, ca
         old_meta = _provenance() | {"at": "2026-12-01T10:00:00Z"}
         saved = await session.call_tool("retain", {"content": old}, meta={"skink/provenance": old_meta})
         assert saved.structuredContent == {"stored": True}
+        if partial:
+            other_meta = old_meta | {"at": "2026-12-01T10:00:30Z"}
+            saved = await session.call_tool("retain", {"content": other}, meta={"skink/provenance": other_meta})
+            assert saved.structuredContent == {"stored": True}
         meta = {
             "skink/provenance": old_meta | {"at": "2026-12-01T10:01:00Z"},
             "skink/turn_id": "1" * 32,
@@ -329,9 +341,14 @@ async def test_retain_with_an_unanswered_link_question(tmp_path, monkeypatch, ca
             assert not result.isError
             return result.structuredContent
 
+        def marked():
+            return {r.content for r in memory._load_canonical_store().records if forgotten.is_marked(r)}
+
         first = await send()
         assert len(questions) == 1 and old in questions[0]
-        assert not forgotten.is_marked(memory._load_canonical_store().records[0])
+        if partial:
+            assert other in questions[0]
+        assert marked() == ({old} if partial else set())
         retryable = {"stored": False, "reason": "Not judged yet: no model answered. Whoever it names is forgotten.", "forgot": True}
         if case == "ordinary":
             assert first == await send(late=True) == {"stored": True}
@@ -344,13 +361,13 @@ async def test_retain_with_an_unanswered_link_question(tmp_path, monkeypatch, ca
             assert await send(late=True) == retryable
             assert await send(late=True) == retryable
             assert len(questions) == 3
-            assert not forgotten.is_marked(memory._load_canonical_store().records[0])
+            assert not marked()
         else:
             offline = False
             assert await send(late=True) == {"stored": True}
             assert await send(late=True) == {"stored": True}
-            assert len(questions) == 2 and old in questions[1]
-            assert forgotten.is_marked(memory._load_canonical_store().records[0])
+            assert len(questions) == 2 and (other if partial else old) in questions[1]
+            assert marked() == ({old, other} if partial else {old})
 
     kept = [record.content for record in memory._load_canonical_store().records if record.status == "active"]
     assert kept.count(request) == 1
