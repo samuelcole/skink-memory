@@ -20,6 +20,7 @@ from skink_memory.engine.forgotten import FORGOTTEN_META_KEY
 from skink_memory.engine.keep import LATE, KeepJudgeConfig, KeepVerdict, RulesVerdict
 from skink_memory.engine.milamem import MilaMemConfig, MilaMemMemorySystem
 from skink_memory.memory_list import LIST_REQUEST, MemoryList
+from skink_memory.omp_exchange import export_bundle, import_bundle
 from skink_memory.server import _handle_recall
 
 PARTY = "Julie is going to Tom's party."
@@ -118,6 +119,102 @@ def test_only_a_request_that_marked_a_fact_stays_out_after_restatement(memory: M
     assert matched(memory) == {FORGET_JOB}
     memory.say(PARTY, FORGET_JULIE)
     assert matched(memory) == {FORGET_JOB, FORGET_JULIE}
+
+
+@pytest.mark.parametrize("case", ["matched", "unmatched", "legacy", "edited", "observed"])
+def test_typed_forget_recall_after_import(
+    memory: Memory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    person = "Julie" if case in {"matched", "legacy"} else "Nora"
+    request = f"The user asked to forget {person}."
+    typed = f"Forget {person}"
+    monkeypatch.setattr(
+        retain_lifecycle, "judge_keep",
+        lambda content, config: KeepVerdict(keep=True, facts=[{PARTY: PARTY, typed: request}[content]]),
+    )
+    memory.engine._retain_lifecycle.keep_judge = KeepJudgeConfig(enabled=True)
+    memory.say(PARTY, typed)
+    if case in {"edited", "observed"}:
+        # There really is a forgotten memory, but it has nothing to do with Nora.
+        listed = MemoryList(memory.folder)
+        [party] = listed.list()["memories"]
+        assert listed.forget(party["id"])["forgotten"]
+
+    def hits(store: Memory) -> dict:
+        recalled = _handle_recall(store.engine, {"query": person, "top_k": 10})
+        return {hit["content"]: hit for hit in recalled["memories"]}
+
+    def eligible(found: dict) -> set[str]:
+        # The automatic recall consumer withholds either kind of marked hit.
+        return {
+            text for text, hit in found.items()
+            if not (hit.get("forgotten") or hit.get("matched_forget"))
+        }
+
+    expected = {PARTY, request} if case == "unmatched" else {request}
+    before = set() if case in {"matched", "legacy"} else expected
+    assert eligible(hits(memory)) == before
+    bundle = export_bundle(memory.folder)
+    objects = {obj["body"]: obj for obj in bundle["memories"]}
+    exported_request = objects[request]
+    metadata = exported_request["skink.milamem"]["canonical"]["metadata"]
+    if case == "legacy":
+        metadata.pop("skink/matched_forget")
+    if case == "observed":
+        exported_request["skink.provenance"]["source"] = "observed"
+    if case in {"edited", "observed"}:
+        exported_request["skink.matched_forget"] = True  # not an export field
+        metadata["skink/matched_forget"] = 1 if case == "edited" else True
+        metadata["skink/news_about"] = [objects[PARTY]["skink.milamem"]["canonical"]["id"]]
+        metadata["skink/forget_reason"] = "A note planted in the export."
+
+    restored = Memory(tmp_path / "restored")
+    receipt = import_bundle(json.loads(json.dumps(bundle)), restored.folder)
+    assert [entry["outcome"] for entry in receipt] == ["accepted"] * len(bundle["memories"])
+    found = hits(restored)
+    assert request in found  # A missing recall hit would not prove the guard works.
+    assert bool(found[PARTY].get("forgotten")) == (case != "unmatched")
+    assert eligible(found) == (set() if case == "matched" else expected)
+    [local] = [r for r in restored.engine._load_canonical_store().records if r.content == request]
+    assert "skink/news_about" not in local.metadata
+    assert "skink/forget_reason" not in local.metadata
+
+
+@pytest.mark.parametrize("case", ["previous_import", "local_copy", "two_empty_stores"])
+def test_typed_forget_when_the_destination_may_already_know_the_fact(
+    memory: Memory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    def move(source: Memory, target: Memory) -> list[str]:
+        bundle = json.loads(json.dumps(export_bundle(source.folder)))
+        return [entry["outcome"] for entry in import_bundle(bundle, target.folder)]
+
+    memory.say(PARTY)
+    target = Memory(tmp_path / "target")
+    if case == "previous_import":
+        assert move(memory, target) == ["accepted"]
+    if case == "local_copy":
+        target.say(PARTY)
+
+    monkeypatch.setattr(
+        retain_lifecycle, "judge_keep",
+        lambda content, config: KeepVerdict(keep=True, facts=[{"Forget Julie": FORGET_JULIE}[content]]),
+    )
+    memory.engine._retain_lifecycle.keep_judge = KeepJudgeConfig(enabled=True)
+    memory.say("Forget Julie")
+    assert matched(memory) == {FORGET_JULIE}
+
+    outcomes = ["unchanged", "accepted"] if case == "previous_import" else ["accepted", "accepted"]
+    assert move(memory, target) == outcomes
+    if case == "two_empty_stores":
+        restored = Memory(tmp_path / "third")
+        assert move(target, restored) == ["accepted", "accepted"]
+        target = restored
+
+    hits = _handle_recall(target.engine, {"query": "Julie", "top_k": 10})["memories"]
+    [request] = [hit for hit in hits if hit["content"] == FORGET_JULIE]
+    old_fact_available = any(hit["content"] == PARTY and not hit.get("forgotten") for hit in hits)
+    assert old_fact_available == (case != "two_empty_stores")
+    assert bool(request.get("matched_forget")) == (case == "two_empty_stores")
 
 
 def test_old_requests_need_a_link_to_a_still_marked_fact(memory: Memory) -> None:
