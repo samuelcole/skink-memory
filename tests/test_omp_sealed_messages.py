@@ -222,6 +222,67 @@ def test_dedup_can_attach_a_local_message_to_an_imported_fact(store, tmp_path, t
         assert "Biscuit" not in json.dumps(export_bundle(restored))
 
 
+@pytest.fixture
+def repeated_fact_store(tmp_path, monkeypatch) -> Path:
+    """A checked fact appears again in a second message with another fact."""
+    first = "My dog is named Biscuit."
+    facts = {first: [DOG], MESSAGE: [DIET, DOG]}
+
+    def judged(**kwargs):
+        asked = json.dumps(kwargs, default=str)
+        extracted = next(value for said, value in facts.items() if said in asked)
+        reply = json.dumps({"keep": True, "facts": extracted})
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=reply))])
+
+    monkeypatch.setattr(keep, "completion", judged)
+    storage = tmp_path / "repeat"
+    # Without a model, repeats aren't matched: both copies would be kept.
+    memory = build_memory_system("milamem", storage_dir=storage, llm="client", embedding="st:all-MiniLM-L6-v2")
+    for minute, said in enumerate(facts):
+        memory.retain(said, metadata={PROVENANCE_META_KEY: {**USER_TURN, "at": f"2026-12-06T10:0{minute}:00Z"}})
+    return storage
+
+
+@pytest.mark.parametrize("change", ["forget", "edit"])
+def test_recall_of_a_sibling_omits_the_old_words_after_a_list_change(repeated_fact_store, change):
+    storage = repeated_fact_store
+
+    def recall():
+        return _handle_recall(_memory(storage), {"query": "vegetarian", "top_k": 10, "with_source": True})["memories"]
+
+    before = recall()
+    assert [(hit["content"], hit.get("checked")) for hit in before if hit["content"] == DOG] == [(DOG, True)]
+    assert [hit.get("source") for hit in before if hit["content"] == DIET] == [MESSAGE]
+    listed = MemoryList(storage)
+    [dog] = [m for m in listed.list()["memories"] if m["content"] == DOG]
+    if change == "forget":
+        assert listed.forget(dog["id"]) == {"forgotten": True}
+    else:
+        changed = "The user's dog is called Waffle."
+        assert listed.edit(dog["id"], changed, USER_TURN)["memory"]["content"] == changed
+    [sibling] = [hit for hit in recall() if hit["content"] == DIET]
+    assert "Biscuit" not in sibling.get("source", "")
+
+
+@pytest.mark.parametrize("transfer", ["local", "import", "restore"])
+def test_sealing_a_repeated_fact_omits_its_later_message(repeated_fact_store, tmp_path, transfer):
+    storage = repeated_fact_store
+    if transfer != "local":
+        backup = export_bundle(storage)
+        storage = tmp_path / transfer
+        if transfer == "restore":
+            storage.mkdir()
+            (storage / "skink-origin").write_text(backup["origin"])
+        import_bundle(backup, storage)
+    before = export_bundle(storage)
+    assert sorted(obj["body"] for obj in before["memories"]) == sorted([DOG, DIET])
+    assert _export(storage)[DIET]["skink.milamem"]["raw"]["content"] == MESSAGE
+    _seal(storage, DOG)
+    after = export_bundle(storage)
+    assert [obj["body"] for obj in after["memories"]] == [DIET]
+    assert "Biscuit" not in json.dumps(after)
+
+
 def test_raw_log_after_two_imports(store, tmp_path):
     _memory(store).delete(MESSAGE)
     middle, copy = tmp_path / "middle", tmp_path / "copy"
