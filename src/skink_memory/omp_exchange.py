@@ -48,8 +48,9 @@ from skink_memory.engine.design.storage_type.repository import (
     save_canonical_store,
     save_raw_store,
 )
-from skink_memory.engine.forgotten import FORGOTTEN_META_KEY, MATCHED_FORGET, is_marked, is_request
+from skink_memory.engine.forgotten import FORGOTTEN_META_KEY, MATCHED_FORGET, is_list_receipt, is_marked, is_request
 from skink_memory.engine.keep import DERIVED_FROM_META_KEY, SOURCES_META_KEY
+from skink_memory.engine.same_thing import NEWS_ABOUT_META_KEY
 
 from skink_memory.agent_maps import AgentMapStore, SiteToolStore
 from skink_memory.backends import DEFAULT_EMBEDDING, build_memory_system
@@ -334,6 +335,32 @@ def _unnoted(record: CanonicalMemoryRecord, raw_by_id: dict[str, RawMemoryRecord
     return found
 
 
+def _held_canonical(record: CanonicalMemoryRecord) -> tuple[str, dict[str, Any]] | None:
+    """An imported memory's origin, and its record as that store held it."""
+    imported = record.metadata.get(OMP_META_KEY) or {}
+    held = (imported.get("object") or {}).get(ENGINE_KEY)
+    canonical = held.get("canonical") if isinstance(held, dict) else None
+    return (imported["origin"], canonical) if isinstance(canonical, dict) else None
+
+
+def _names(record: CanonicalMemoryRecord, local_origin: str) -> set[tuple[str, str]]:
+    """(origin, record id) a request can know the memory by."""
+    found, held = {(local_origin, record.id)}, _held_canonical(record)
+    if held is not None and isinstance(held[1].get("id"), str):
+        found.add((held[0], held[1]["id"]))
+    return found
+
+
+def _asks_about(record: CanonicalMemoryRecord, local_origin: str) -> set[tuple[str, str]]:
+    """The memories a request to forget names, as in `_names`."""
+    held = _held_canonical(record)
+    found = set()
+    for origin, metadata in ((local_origin, record.metadata), *([(held[0], held[1].get("metadata"))] if held else [])):
+        about = metadata.get(NEWS_ABOUT_META_KEY) if isinstance(metadata, dict) else None
+        found |= {(origin, i) for i in about if isinstance(i, str)} if isinstance(about, list) else set()
+    return found
+
+
 def withheld_messages(raw_store, canonical_store, local_origin: str) -> Withheld:
     """The messages that hold the words of a memory that is sealed, or that the
     person forgot, edited or deleted. Nothing says which of their words."""
@@ -346,6 +373,7 @@ def withheld_messages(raw_store, canonical_store, local_origin: str) -> Withheld
     sealed_refs, changed_refs = set(), set()
     # Where a seal may reach a message that nothing was noted about.
     sealed_origins = set()
+    sealed_names, changed_names = set(), set()
 
     def came_from(record: CanonicalMemoryRecord) -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
         found, refs = {(_identity(record, local_origin)[0], record.content)}, set()
@@ -380,9 +408,26 @@ def withheld_messages(raw_store, canonical_store, local_origin: str) -> Withheld
             texts, refs = came_from(record)
             sealed |= texts
             sealed_refs |= refs
+            sealed_names |= set().union(*(_names(w, local_origin) for w in _wordings(record, folded)))
         elif is_marked(record) or (
             not is_request(record) and (record.status == "deleted" or (origin, identifier, rev) in replaced)
         ):
+            texts, refs = came_from(record)
+            changed |= texts
+            changed_refs |= refs
+            changed_names |= set().union(*(_names(w, local_origin) for w in _wordings(record, folded)))
+    # The message that asked to forget a memory names it, and can say something
+    # else too. A request made in the list has no message.
+    for record in records:
+        if not is_request(record) or is_list_receipt(record):
+            continue
+        about = _asks_about(record, local_origin)
+        # Sealed elsewhere, the memory itself may never have come here.
+        if about & sealed_names or any((origin, omp_identifier(i)) in tombstones for origin, i in about):
+            texts, refs = came_from(record)
+            sealed |= texts
+            sealed_refs |= refs
+        elif about & changed_names:
             texts, refs = came_from(record)
             changed |= texts
             changed_refs |= refs
@@ -391,13 +436,13 @@ def withheld_messages(raw_store, canonical_store, local_origin: str) -> Withheld
 
     if changed or sealed_origins:
         unnoted = set().union(*(_unnoted(record, raw_by_id, local_origin) for record in records))
-        # What only repeated a memory is in the raw log alone.
+        # A message nothing was kept from, such as a question, is in the raw log
+        # alone, and nobody looked at which memories it names.
         used = {record.raw_source_id for record in records}
         noted = {raw_id for record in records for raw_id in _sources(record.metadata)}
-        first = min((raw_by_id[i].sequence for i in noted if i in raw_by_id), default=float("inf"))
         unnoted |= {
             (local_origin, raw.content) for raw in raw_store.records
-            if raw.id not in used and raw.sequence < first and raw.metadata.get("record_type") != "delete_request"
+            if raw.id not in used and raw.id not in noted and raw.metadata.get("record_type") != "delete_request"
         }
         sealed |= {message for message in unnoted if message[0] in sealed_origins}
         changed |= unnoted
