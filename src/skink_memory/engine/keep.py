@@ -23,6 +23,10 @@ TYPED_BY_USER = "user_turn"
 CUT = "…"
 # On a memory the model wrote from a message: the message, as the user typed it.
 DERIVED_FROM_META_KEY = "skink/derived_from"
+# The raw records of every message a memory came from, oldest first, also those
+# that only repeated it. Without its own first, it was saved before this was
+# kept, and nobody can say what else its message held.
+SOURCES_META_KEY = "skink/sources"
 # On a memory from a message that a model looked for passwords in and found none.
 # Cutting a password out isn't enough: a fact can still spell it, or have a part.
 CHECKED_META_KEY = "skink/checked"

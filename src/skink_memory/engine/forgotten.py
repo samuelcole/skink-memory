@@ -13,7 +13,7 @@ from collections.abc import Collection
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
-from .keep import ASKED_TO_FORGET, DERIVED_FROM_META_KEY, typed_by_user
+from .keep import ASKED_TO_FORGET, typed_by_user
 from .same_thing import NEWS_ABOUT_META_KEY
 from .temporal import parse_temporal_timestamp, said_at
 
@@ -147,10 +147,3 @@ def for_recall(records: list[CanonicalMemoryRecord]) -> list[CanonicalMemoryReco
             record = record.model_copy(update={"metadata": {**meta, MATCHED_FORGET: True}})
         result.append(record)
     return result
-
-
-def forgotten_messages(store: CanonicalMemoryStoreState) -> set[str]:
-    """The messages that forgotten memories were written from. Also once a newer
-    memory has replaced one: the message still has the forgotten words."""
-    sources = [record.metadata.get(DERIVED_FROM_META_KEY) for record in store.records if is_marked(record)]
-    return {source["content"] for source in sources if isinstance(source, dict) and isinstance(source.get("content"), str)}
