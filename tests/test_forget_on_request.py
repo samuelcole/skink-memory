@@ -537,6 +537,7 @@ def test_late_request_that_missed_stays_unmatched_after_a_list_mark(memory: Memo
 
 def test_a_late_message_brings_nothing_back(memory: Memory, late) -> None:
     memory.say(PARTY, FORGET_JULIE)
+    memory.recalled()  # recall caches its own wording of each memory
     before = {p.name: p.read_text() for p in memory.folder.glob("*.json")}
     assert late(1, PARTY, [PARTY]) == retain_lifecycle.TOO_LATE
     assert memory.recalled() == {PARTY: True, FORGET_JULIE: False}

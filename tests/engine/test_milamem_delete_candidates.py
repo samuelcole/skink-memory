@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 from skink_memory.engine import milamem as canonical_module
+from skink_memory.engine import recall_strategies
 from skink_memory.engine.milamem import (
     MilaMemMemorySystem,
     MilaMemConfig,
@@ -236,12 +237,25 @@ def test_delete_candidates_save_cache_for_non_bm25_recall(
     assert save_calls == [None]
 
 
-def test_delete_retrieval_reuses_normal_recall_when_unconfigured(
+def test_delete_retrieval_uses_recalls_settings_on_the_words_as_saved(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    memory = _memory(tmp_path)
+    memory = _memory(tmp_path, recall_kind=RecallStrategyKind.SEMANTIC)
+    embedded: list[str] = []
 
-    assert memory._delete_retrieval_strategy is memory._recall_strategy
+    def embed(model: str, texts: list[str]) -> list[list[float]]:
+        embedded.extend(texts)
+        return [[1.0, 0.0] for _ in texts]
+
+    monkeypatch.setattr(recall_strategies, "embed_texts", embed)
+    entries = [MemoryEntry(content="The user is a carpenter.")]
+
+    memory._recall_strategy.rank(entries, "trade", 1)
+    assert "I am a carpenter." in embedded and "The user is a carpenter." not in embedded
+    embedded.clear()
+    memory._delete_retrieval_strategy.rank(entries, "trade", 1)
+    assert "The user is a carpenter." in embedded and "I am a carpenter." not in embedded
 
 
 def test_delete_retrieval_can_use_independent_configured_strategy(

@@ -52,7 +52,11 @@ def build_memory_system(
 
     from skink_memory.engine.milamem import MilaMemMemorySystem
 
-    return MilaMemMemorySystem(config=engine_config(llm=llm, embedding=embedding), storage_dir=storage_dir)
+    memory = MilaMemMemorySystem(config=engine_config(llm=llm, embedding=embedding), storage_dir=storage_dir)
+    # As in _warm_embedder: a remote model would be called over the network.
+    if embedding.startswith(_SENTENCE_TRANSFORMERS_PREFIX):
+        memory.prepare_recall()
+    return memory
 
 
 _SENTENCE_TRANSFORMERS_PREFIX = "st:"

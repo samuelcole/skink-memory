@@ -13,6 +13,7 @@ import math
 import re
 import threading
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from enum import Enum
 from typing import Any, Self
 
@@ -137,6 +138,9 @@ class BaseRecallStrategy(ABC):
         top_k: int,
     ) -> list[MemoryEntry]:
         """Return up to `top_k` entries, each with `.score` populated."""
+
+    def prepare(self, entries: list[MemoryEntry]) -> None:
+        """Skink: does now what `rank` would otherwise do for new entries."""
 
 
 class BM25RecallStrategy(BaseRecallStrategy):
@@ -341,27 +345,41 @@ def cosine_similarity(a: np.ndarray, b: np.ndarray) -> float:
     return float(np.dot(a, b) / denom)
 
 
-_VERBS = {"is": "am", "isn't": "am not", "has": "have", "hasn't": "haven't", "does": "do", "doesn't": "don't", "was": "was", "wasn't": "wasn't"}
+# English grammar only, never what a fact is about.
+_FIRST_PERSON = {"is": "am", "has": "have", "was": "was"}
+_ADVERB = re.compile(r"(?:always|never|often|sometimes|also|still|just|only|now|no longer|\w+ly) ")
+
+
+def _with_i(verb: str) -> str:
+    """"goes" as "go": the form that follows "I"."""
+    if verb in _FIRST_PERSON:
+        return _FIRST_PERSON[verb]
+    if verb.endswith("ies") and len(verb) > 4:  # "studies", but not "lies"
+        return verb[:-3] + "y"
+    if re.search(r"(?:ss|sh|ch|x|zz|o)es$", verb):
+        return verb[:-2]
+    if verb.endswith("s") and not verb.endswith("ss"):
+        return verb[:-1]
+    return verb
 
 
 def as_they_would_say_it(fact: str) -> str:
-    """"The user is a pescatarian." as "I am a pescatarian.", the way a question
-    about it is asked: "What's my diet?" The embedder finds it far more often so.
-    The AI that saves facts writes them in English, whatever was typed. Only the
-    search sees this, so a wrong ending ("I alway") does no harm."""
-    if fact.startswith("The user's "):
-        said = "My " + fact.removeprefix("The user's ")
-    elif fact.startswith("The user "):
-        verb, _, rest = fact.removeprefix("The user ").partition(" ")
-        if verb in _VERBS:
-            verb = _VERBS[verb]
-        elif verb.endswith("ies"):
-            verb = verb[:-3] + "y"
-        elif re.search(r"(ss|sh|ch|x|zz|o)es$", verb):
-            verb = verb[:-2]
-        elif verb.endswith("s") and not verb.endswith("ss"):
-            verb = verb[:-1]
-        said = f"I {verb} {rest}"
+    """"The user is a carpenter." as "I am a carpenter.", closer to how a question
+    about it is asked: "What's my trade?" The AI that saves facts writes them in
+    English as "The user …", whatever was typed. Only recall's embedding sees
+    this, so a wrong ending costs a little likeness and nothing else."""
+    plain = fact.replace("’", "'")
+    if plain.startswith("The user's "):
+        said = "My " + plain.removeprefix("The user's ")
+    elif plain.startswith("The user "):
+        rest = plain.removeprefix("The user ")
+        adverb = _ADVERB.match(rest)
+        before = adverb[0] if adverb else ""
+        said = "I " + before + re.sub(
+            r"^(\w+?)(n't)?\b",
+            lambda m: "am not" if m[0] == "isn't" else _with_i(m[1]) + (m[2] or ""),
+            rest[len(before):],
+        )
     else:
         return fact
     return re.sub(r"\btheir\b", "my", said)
@@ -373,6 +391,9 @@ class SemanticRecallStrategy(BaseRecallStrategy):
     Entry embeddings are resolved via `entry_key_fn` against `embedding_cache`
     and computed (then cached by the caller) on a miss, so repeated recalls
     don't re-embed unchanged content.
+
+    Skink: `wording` is how an entry is put to the embedder. The entry itself is
+    returned as it's stored.
     """
 
     def __init__(
@@ -382,21 +403,26 @@ class SemanticRecallStrategy(BaseRecallStrategy):
         embedding_cache: EmbeddingCache,
         entry_key_fn: Any,
         query_prompt: str | None = None,
+        wording: Callable[[str], str] = str,
     ):
         self.embed_model = embed_model
         self.embedding_cache = embedding_cache
         self._entry_key_fn = entry_key_fn
         self._query_prompt = query_prompt
+        self._wording = wording
+
+    def prepare(self, entries: list[MemoryEntry]) -> None:
+        self._resolve_entry_vectors(entries)
 
     def _resolve_entry_vectors(self, entries: list[MemoryEntry]) -> list[np.ndarray]:
         missing_keys: list[str] = []
         missing_texts: list[str] = []
         # The key holds the words embedded, so what dedup embeds as saved stays apart.
-        entries = [entry.model_copy(update={"content": as_they_would_say_it(entry.content)}) for entry in entries]
+        entries = [entry.model_copy(update={"content": self._wording(entry.content)}) for entry in entries]
         keys = [self._entry_key_fn(entry) for entry in entries]
 
         for key, entry in zip(keys, entries):
-            if key not in self.embedding_cache:
+            if key not in self.embedding_cache and key not in missing_keys:
                 missing_keys.append(key)
                 missing_texts.append(entry.content)
 
@@ -691,6 +717,7 @@ def build_recall_strategy(
     *,
     embedding_cache: EmbeddingCache,
     entry_key_fn: Any,
+    wording: Callable[[str], str] = str,
 ) -> BaseRecallStrategy:
     if config.kind is RecallStrategyKind.BM25:
         return BM25RecallStrategy()
@@ -700,6 +727,7 @@ def build_recall_strategy(
         embedding_cache=embedding_cache,
         entry_key_fn=entry_key_fn,
         query_prompt=config.query_prompt,
+        wording=wording,
     )
 
     if config.kind is RecallStrategyKind.SEMANTIC:

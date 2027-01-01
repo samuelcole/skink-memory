@@ -30,4 +30,6 @@ Other changes after the copy are in this repo's history. MilaMem at the commit a
 
 - `keep.py`, `milamem.py`, `design/retain/lifecycle.py`: only newly marked `observed` visits skip the model comparison and use an exact per-site repeat check. Online recall can separately opt in to these visits without calling them checked. `milamem.py` and `recall_strategies.py` let the server empty the embedding cache when history is cleared: its keys contain memory text.
 
+- `recall_strategies.py`, `milamem.py`: recall embeds a memory as its owner would say it ("The user is…" as "I am…"). Retain, corrections, Forget and delete still compare it as saved, so delete no longer shares recall's strategy object. `prepare_recall` embeds what's missing when the server starts.
+
 Skink makes changes here from real use, and offers what it learns back to the HEAMS team as feedback, with evidence.

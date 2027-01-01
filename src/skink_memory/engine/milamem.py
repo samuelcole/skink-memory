@@ -2,6 +2,7 @@ import json
 import os
 import threading
 import uuid
+from collections.abc import Iterable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal, Self
@@ -68,6 +69,7 @@ from .recall_strategies import (
     EmbeddingCache,
     RecallStrategyConfig,
     RecallStrategyKind,
+    as_they_would_say_it,
     build_recall_strategy,
 )
 from .temporal import parse_temporal_timestamp
@@ -75,6 +77,7 @@ from .forgotten import for_recall
 from .keep import BROWSING_META_KEY, CHECKED_META_KEY, CHECKED_ONLY, RECALL_BROWSING, VISITS_META_KEY, KeepJudgeConfig
 
 STATE_SCHEMA_VERSION = 1
+PREPARE_AT_ONCE = 500
 
 class TemporalMetadataConfig(BaseModel):
     enabled: bool = False
@@ -212,9 +215,6 @@ class MilaMemMemorySystem(BaseMemorySystem):
         )
         # Model calls made while an operation runs; see `model_calls.py`.
         self._usage = UsageCounter()
-        delete_retrieval_config = (
-            self.config.delete_strategy.top_k_llm.retrieval_strategy
-        )
         self._canonical_projector = build_canonical_projector(
             self.config.canonical_projection_config
         )
@@ -233,18 +233,18 @@ class MilaMemMemorySystem(BaseMemorySystem):
             entry_key_fn=self._entry_cache_key_for(
                 self.config.recall_strategy.embed_model
             ),
+            wording=as_they_would_say_it,
         )
         self._recall_lifecycle = RecallLifecycle()
-        self._delete_retrieval_strategy = (
-            self._recall_strategy
-            if delete_retrieval_config is None
-            else build_recall_strategy(
-                delete_retrieval_config,
-                embedding_cache=self._embedding_cache,
-                entry_key_fn=self._entry_cache_key_for(
-                    delete_retrieval_config.embed_model
-                ),
-            )
+        # Skink: compared as saved, like corrections: what's chosen here is deleted.
+        delete_retrieval_config = (
+            self.config.delete_strategy.top_k_llm.retrieval_strategy
+            or self.config.recall_strategy
+        )
+        self._delete_retrieval_strategy = build_recall_strategy(
+            delete_retrieval_config,
+            embedding_cache=self._embedding_cache,
+            entry_key_fn=self._entry_cache_key_for(delete_retrieval_config.embed_model),
         )
         self._dedup_strategy = build_dedup_strategy(
             self.config.dedup_strategy,
@@ -395,6 +395,17 @@ class MilaMemMemorySystem(BaseMemorySystem):
         self._embedding_cache.clear()
         self._save_embedding_cache()
 
+    def prepare_recall(self) -> None:
+        """Skink: embeds the saved memories that recall has no vectors for, as
+        after an update that words them differently, or an import. The first
+        turn's recall would otherwise pay for it, and has 2.5 seconds. Saved as
+        it goes, so a start that's cut short isn't repeated in full."""
+        records = for_recall(_active_canonical_records(self._load_canonical_store().records))
+        entries = [MemoryEntry(content=record.content) for record in records]
+        for start in range(0, len(entries), PREPARE_AT_ONCE):
+            self._recall_strategy.prepare(entries[start : start + PREPARE_AT_ONCE])
+            self._save_embedding_cache()
+
     def _save_embedding_cache(self) -> None:
         path = self.config.embedding_cache_path
         if path is None:
@@ -415,7 +426,11 @@ class MilaMemMemorySystem(BaseMemorySystem):
         retrieval = self.config.delete_strategy.top_k_llm.retrieval_strategy
         if retrieval is not None:
             models.add(retrieval.embed_model)
-        for content in set(contents) - {record.content for record in kept}:
+
+        def searched(texts: Iterable[str]) -> set[str]:
+            return {words for text in texts for words in (text, as_they_would_say_it(text))}
+
+        for content in searched(contents) - searched(record.content for record in kept):
             for model in models:
                 self._embedding_cache.remove(self._entry_cache_key_for(model)(MemoryEntry(content=content)))
         self._save_embedding_cache()

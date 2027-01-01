@@ -6,6 +6,7 @@ from __future__ import annotations
 import pytest
 
 from skink_memory.backends import build_memory_system
+from skink_memory.engine import recall_strategies
 from skink_memory.engine.recall_strategies import as_they_would_say_it
 
 # What the app passes on: five memories at most, none under this score.
@@ -49,6 +50,29 @@ def test_everyday_questions_find_the_saved_fact(tmp_path):
     assert len(missed) <= 5, missed
     # What's returned is still the fact as saved.
     assert "The user has asthma." in memory.recall_scored("What's wrong with my lungs?", top_k=1)[0][0]
+
+
+def test_the_first_question_after_an_update_embeds_only_itself(tmp_path, monkeypatch):
+    embedding = "st:all-MiniLM-L6-v2"
+    memory = build_memory_system("milamem", storage_dir=tmp_path, llm="none", embedding=embedding)
+    for fact in list(ASKED)[:3]:
+        memory.retain(content=fact, metadata={})
+    # As a store saved by the version before, which has no vectors for the new wording.
+    memory._embedding_cache.clear()
+    memory._save_embedding_cache()
+    embedded = []
+    embed = recall_strategies.embed_texts
+
+    def counted(model, texts):
+        embedded.append(list(texts))
+        return embed(model, texts)
+
+    monkeypatch.setattr(recall_strategies, "embed_texts", counted)
+    memory = build_memory_system("milamem", storage_dir=tmp_path, llm="none", embedding=embedding)
+    assert sorted(embedded.pop()) == ["I am a carpenter.", "I am lactose intolerant.", "I have a parrot called Captain."]
+    embedded.clear()
+    memory.recall_scored("What's my trade?", top_k=5)
+    assert embedded == [["What's my trade?"]]
 
 
 @pytest.mark.parametrize(

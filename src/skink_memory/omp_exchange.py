@@ -1080,8 +1080,7 @@ def _unsupported(obj: dict[str, Any]) -> str | None:
 def _warm_recall(storage_dir: Path, embedding: str) -> None:
     """Embeds the imported memories now, so the first turn's recall doesn't
     pay for them against the 2.5-second deadline."""
-    memory = build_memory_system("milamem", storage_dir=storage_dir, llm="none", embedding=embedding)
-    memory.recall(query="warm up imported memories", top_k=1)
+    build_memory_system("milamem", storage_dir=storage_dir, llm="none", embedding=embedding)
 
 
 def load_stores(storage_dir: Path):
