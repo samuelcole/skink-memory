@@ -48,7 +48,7 @@ from skink_memory.engine.design.storage_type.repository import (
     save_canonical_store,
     save_raw_store,
 )
-from skink_memory.engine.forgotten import FORGOTTEN_META_KEY, is_marked
+from skink_memory.engine.forgotten import FORGOTTEN_META_KEY, MATCHED_FORGET, is_marked, is_request
 from skink_memory.engine.keep import DERIVED_FROM_META_KEY
 
 from skink_memory.agent_maps import AgentMapStore, SiteToolStore
@@ -452,6 +452,15 @@ def _forgotten(record: CanonicalMemoryRecord) -> dict[str, Any]:
     return {FORGOTTEN_KEY: record.metadata[FORGOTTEN_META_KEY]} if is_marked(record) else {}
 
 
+def _exported_match(obj: dict[str, Any]) -> bool:
+    value: Any = obj
+    for key in (ENGINE_KEY, "canonical", "metadata", MATCHED_FORGET):
+        if not isinstance(value, dict):
+            return False
+        value = value.get(key)
+    return value is True
+
+
 def _local_state(record: CanonicalMemoryRecord, identities: dict[str, tuple[str, str, str]]) -> dict[str, Any]:
     """What happened here to an imported memory, so a later import of this
     export retires it again. It can only ever retire the memory it's on."""
@@ -672,6 +681,7 @@ class _Importer:
             origin, identifier, _ = _identity(record, local_origin)
             self.by_identity.setdefault((origin, identifier), []).append(index)
         self.restoring_into_empty_store = restoring_into_empty_store
+        self.had_memories = bool(canonical_store.records)
         self.sequence = max(
             [r.sequence for r in raw_store.records] + [r.sequence for r in canonical_store.records], default=0
         )
@@ -848,6 +858,11 @@ class _Importer:
         record = append_record(
             self.raw_store, self.canonical_store, record_id, content, metadata, self._next_sequence(), status=status, deleted_at=deleted_at
         )
+        # A merge can leave a copy of the fact here unmarked, so keep the
+        # request eligible for recall. A restore can withhold the request
+        # itself without copying its links or reasons into local metadata.
+        if not self.had_memories and _exported_match(obj) and is_request(record):
+            record.metadata[MATCHED_FORGET] = True
         self.by_identity.setdefault((origin, obj["identifier"]), []).append(len(self.canonical_store.records) - 1)
         if content:
             self.created.append(record)
