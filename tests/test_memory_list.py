@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
@@ -200,7 +201,8 @@ def test_an_edit_keeps_the_details_that_cant_repeat_the_old_words(tmp_path, impo
     OmpRuntime(here, _memory(here)).remember({"body": "I live in Leith.", **repeats, **details}, provenance=_provenance())
     store = here
     if imported:
-        import_bundle(json.loads(json.dumps(export_bundle(here))), there)
+        # Import while the memory is valid, independent of the test runner's date.
+        import_bundle(json.loads(json.dumps(export_bundle(here))), there, now=datetime(2026, 12, 9, tzinfo=UTC))
         store = there
     listed = MemoryList(store)
     listed.edit(_id(listed, "I live in Leith."), "I live in Fife.", _provenance(5))
