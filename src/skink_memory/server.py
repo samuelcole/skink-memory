@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import json
+import time
+from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any
 
 import anyio
@@ -12,22 +14,27 @@ import mcp.server.lowlevel
 import mcp.server.stdio
 import mcp.types as types
 from skink_memory.engine.heams_api.api import BaseMemorySystem
-from skink_memory.engine.forgotten import FORGOTTEN_META_KEY, forgotten_messages
+from skink_memory.engine.forgotten import FORGOTTEN_META_KEY, MATCHED_FORGET, forgotten_messages
 from skink_memory.engine.design.retain.lifecycle import (
     NOT_JUDGED,
     NOT_JUDGED_BUT_FORGOT,
     SAYS_NOTHING,
     TOO_LATE,
 )
-from skink_memory.engine.heams_api.base import FAILED_TO_RETAIN
+from skink_memory.engine.heams_api.base import FAILED_TO_RETAIN, StoreUnreadable
 from skink_memory.engine.keep import (
+    BROWSING_META_KEY,
+    VISITS_META_KEY,
+    RECALL_BROWSING,
     CHECKED_META_KEY,
     CHECKED_ONLY,
     LATE,
     DERIVED_FROM_META_KEY,
     KeepJudgeConfig,
     tells_no_secret,
+    typed_by_user,
 )
+from skink_memory.engine.temporal import said_at
 
 from skink_memory.agent_maps import (
     MAX_BODY_CHARS,
@@ -39,6 +46,7 @@ from skink_memory.agent_maps import (
 )
 from skink_memory.engine.model_calls import set_client_completer
 from skink_memory.memory_list import LIST_LIMIT_DEFAULT, LIST_LIMIT_MAX, MemoryList
+from skink_memory.omp_exchange import sealed_messages
 from skink_memory.omp_runtime import CAPABILITIES, OmpRuntime
 from skink_memory.provenance import (
     PROVENANCE_META_KEY,
@@ -46,6 +54,7 @@ from skink_memory.provenance import (
     validate_mcp_provenance,
 )
 from skink_memory.sampling import ClientModel
+from skink_memory.turns import TURN_META_KEY, OtherTask, Turns, valid_turn_id
 
 if TYPE_CHECKING:
     # Imported lazily at run time: backends.py sets the model cache first.
@@ -74,6 +83,7 @@ TOOLS = [
     types.Tool(
         name="retain",
         description="Save a memory, carrying the caller's provenance.",
+        _meta={TURN_META_KEY: True},  # a client can only count on IDs if they're known
         inputSchema={
             "type": "object",
             "properties": {
@@ -82,7 +92,7 @@ TOOLS = [
                 "late": {
                     "type": "boolean",
                     "description": "The user typed or changed something since this message. "
-                    "Only what it asks to forget is done, and nothing newer is forgotten.",
+                    "It counts from when it was typed, never against anything newer.",
                 },
             },
             "required": ["content"],
@@ -191,8 +201,17 @@ LIST_TOOLS = [
         {"id": _MEMORY_ID, "content": _bounded_string("content"), "checked_only": _CHECKED_ONLY},
         optional=("checked_only",),
     ),
-    _app_tool("memory_forget", "Forget one memory.", {"id": _MEMORY_ID}),
+    _app_tool(
+        "memory_forget", "Forget one memory with an optional reason.",
+        {"id": _MEMORY_ID, "reason": {"type": "string", "maxLength": 300}, "checked_only": _CHECKED_ONLY},
+        optional=("reason", "checked_only"),
+    ),
     _app_tool("memory_restore", "Take back forgetting one memory.", {"id": _MEMORY_ID}),
+    _app_tool(
+        "memory_clear_browsing", "Erase browsing memories when the person clears history.",
+        {"host": {"type": "string", "minLength": 1, "maxLength": 300}, "under": {"type": "boolean"}},
+        optional=("host", "under"),
+    ),
 ]
 
 TOOL_NAMES = tuple(tool.name for tool in TOOLS)
@@ -215,11 +234,16 @@ def _parse_rendered_entry(rendered: str, *, with_source: bool = False) -> dict[s
         return {"content": rendered, "provenance": None}
     metadata = parsed.get("metadata") or {}
     entry = {"content": parsed["content"], "provenance": metadata.get(PROVENANCE_META_KEY)}
+    if visits := metadata.get(VISITS_META_KEY):
+        recent = ", ".join(at[:16].replace("T", " ") for at in visits[-5:])
+        entry["content"] += f" Visited on {len(visits)} days. Recent first visits (local): {recent}."
     derived_from = metadata.get(DERIVED_FROM_META_KEY)
     if with_source and isinstance(derived_from, dict) and isinstance(derived_from.get("content"), str):
         entry["source"] = derived_from["content"]
     if FORGOTTEN_META_KEY in metadata:
         entry["forgotten"] = True
+    if metadata.get(MATCHED_FORGET) is True:
+        entry["matched_forget"] = True
     if CHECKED_META_KEY in metadata:
         entry["checked"] = True
     return entry
@@ -246,19 +270,35 @@ def build_server(
     server = mcp.server.lowlevel.Server("skink-memory")
     tools = SiteToolStore(maps.dir.parent)
     listed = MemoryList(maps.dir.parent)
+    turns = Turns(maps.dir.parent, memory)
     # The engine runs off the event loop, so its sampling requests to the client
     # can go out and come back mid-call. Writes take turns; recall doesn't wait
     # for them, since every operation reloads the stores and saves atomically,
     # and a turn's recall must not sit behind a retain waiting on the model.
     writes = anyio.Lock()
+    # A recall can write earlier words back into the embedding cache. Drain
+    # readers only for history removal, never for an ordinary model-backed save.
+    recalls = anyio.Lock()
 
-    async def write(operation):
+    # When the person typed or did the newest thing handled so far. The client's
+    # times only go up while it runs, and it starts this server.
+    newest = float("-inf")
+
+    async def write(operation, *, typed: float | None = None, did: float | None = None, drain_recalls=False):
         # Shielded: a client that gives up on a write still gets it done, so a
         # retain queued behind one waiting on the model isn't lost.
+        nonlocal newest
         try:
             with anyio.CancelScope(shield=True):
-                async with writes:
-                    return await anyio.to_thread.run_sync(operation)
+                async with writes, (recalls if drain_recalls else nullcontext()):
+                    # The client can't always know that something newer went
+                    # first: it may have given up on that one.
+                    if typed is not None and typed < newest:
+                        LATE.set(True)
+                    try:
+                        return await anyio.to_thread.run_sync(lambda: (turns.settle(), operation())[1])
+                    finally:
+                        newest = max(newest, *(at for at in (typed, did) if at is not None), float("-inf"))
         finally:
             await anyio.lowlevel.checkpoint()  # see _in_thread
 
@@ -268,9 +308,20 @@ def build_server(
 
     @server.call_tool()
     async def call_tool(name: str, arguments: dict[str, Any]):
+        try:
+            return await dispatch(name, arguments)
+        except StoreUnreadable as error:
+            result = _error(str(error))
+            result.structuredContent = {"reason": "unreadable"}
+            return result
+
+    async def dispatch(name: str, arguments: dict[str, Any]):
         if client_model is not None:
             client_model.bind(server.request_context.session)
         # Each call runs in a copy of this context, so it's set for this one alone.
+        meta = server.request_context.meta
+        browsing = meta is not None and (meta.model_extra or {}).get(BROWSING_META_KEY) is True
+        RECALL_BROWSING.set(name == "recall" and browsing)
         CHECKED_ONLY.set(arguments.get("checked_only") is True)
         LATE.set(arguments.get("late") is True)
         if name == "retain":
@@ -278,7 +329,49 @@ def build_server(
             if reason is not None:
                 return _error(reason)
             metadata = {PROVENANCE_META_KEY: provenance}
-            said = await write(lambda: memory.retain(content=arguments["content"], metadata=metadata))
+            if browsing and provenance["source"] == "observed":
+                metadata[BROWSING_META_KEY] = True
+                if (meta.model_extra or {}).get("skink/stay") is True:
+                    from datetime import datetime
+
+                    at = provenance["at"]
+                    try:
+                        when = datetime.fromisoformat(at)
+                    except ValueError:
+                        return _error("Invalid visit time")
+                    if when.tzinfo is None or not at.startswith(when.date().isoformat() + "T"):
+                        return _error("Visit time needs a local date and offset")
+                    metadata[VISITS_META_KEY] = [at]
+                    if "skink/frontTitle" in meta.model_extra:
+                        title = meta.model_extra["skink/frontTitle"]
+                        if not isinstance(title, str) or not 1 <= len(title) <= 120 or title != " ".join(title.split()):
+                            return _error("Invalid front-page title")
+                        metadata["skink/frontTitle"] = title
+
+            async def saved(operation) -> str:
+                try:
+                    return await write(
+                        operation, typed=said_at(metadata) if typed_by_user(metadata) else None
+                    )
+                except OSError as error:  # turns.json can't be read
+                    return f"{FAILED_TO_RETAIN}{error}"
+
+            def save() -> str:
+                return memory.retain(content=arguments["content"], metadata=metadata)
+
+            meta = server.request_context.meta.model_extra or {}
+            if TURN_META_KEY in meta:
+                turn = meta[TURN_META_KEY]
+                if not valid_turn_id(turn):
+                    return _error(f"{TURN_META_KEY} must be 32 lowercase hexadecimal digits")
+                try:
+                    said = await saved(
+                        lambda: turns.once(turn, provenance["chat_id"], save, final=lambda said: said == TOO_LATE)
+                    )
+                except OtherTask:
+                    return _error(f"{TURN_META_KEY} belongs to a message in another task")
+            else:
+                said = await saved(save)
             # The client may ask again, once its model can answer.
             if said == NOT_JUDGED:
                 return {"stored": False, "reason": NOT_JUDGED}
@@ -292,9 +385,10 @@ def build_server(
                 return {"stored": False, "reason": "The memory couldn't be saved."}
             return {"stored": True}
         if name == "recall":
-            return await _in_thread(lambda: _handle_recall(memory, arguments))
+            async with recalls:
+                return await _in_thread(lambda: _handle_recall(memory, arguments))
         if name == "delete":
-            return {"result": await write(lambda: memory.delete(arguments["query"]))}
+            return {"result": await write(lambda: memory.delete(arguments["query"]), did=time.time())}
         if name == "consolidate":
             return {"result": await write(memory.consolidate)}
         if name == "memory_list":
@@ -318,19 +412,52 @@ def build_server(
             return await write(
                 lambda: listed.edit(
                     arguments["id"], content, provenance, lambda words: tells_no_secret(words, judge)
-                )
+                ),
+                did=said_at({PROVENANCE_META_KEY: provenance}),
+            )
+        if name == "memory_clear_browsing":
+            if "under" in arguments and "host" not in arguments:
+                return _error("A domain is required for under.")
+            return await write(
+                lambda: listed.clear_browsing(
+                    arguments.get("host"), arguments.get("under", False), memory.clear_embedding_cache
+                ),
+                drain_recalls=True,
             )
         if name == "memory_forget":
-            return await write(lambda: listed.forget(arguments["id"]))
+            judge = getattr(memory.config, "keep_judge", KeepJudgeConfig())
+            return await write(
+                lambda: listed.forget(arguments["id"], arguments.get("reason", ""), lambda words: tells_no_secret(words, judge)),
+                did=time.time(),
+            )
         if name == "memory_restore":
-            return await write(lambda: listed.restore(arguments["id"]))
+            return await write(lambda: listed.restore(arguments["id"]), did=time.time())
         if name.startswith("map_"):
             return _handle_map(server, maps, name, arguments)
         if name.startswith("site_tool_"):
             return _handle_site_tool(server, tools, name, arguments)
         return _error(f"unknown tool {name!r}")
 
+    _protect_arguments(server)
     return server
+
+
+def _protect_arguments(server: "mcp.server.lowlevel.Server") -> None:
+    # The SDK validates before dispatch, and quotes the rejected input in its
+    # error. Keep its validation and return a normal MCP error without the value.
+    handle = server.request_handlers[types.CallToolRequest]
+
+    async def checked(request: types.CallToolRequest):
+        result = await handle(request)
+        reply = result.root
+        if isinstance(reply, types.CallToolResult) and reply.isError and any(
+            isinstance(part, types.TextContent) and part.text.startswith("Input validation error:")
+            for part in reply.content
+        ):
+            return types.ServerResult(_error("Invalid tool arguments."))
+        return result
+
+    server.request_handlers[types.CallToolRequest] = checked
 
 
 def _retain_provenance(server: "mcp.server.lowlevel.Server") -> tuple[Any, str | None]:
@@ -348,13 +475,16 @@ def _handle_recall(memory: MilaMemMemorySystem, arguments: dict[str, Any]):
         if score is not None:
             entry["score"] = float(score)
         memories.append(entry)
-    # One message can hold several memories. Once one is forgotten, nothing would
+    # One message can hold several memories. Once one is forgotten or sealed, nothing would
     # say which of the message's words that is about, so it goes with none of them.
     sourced = [entry for entry in memories if "source" in entry]
     if sourced:
-        forgotten = forgotten_messages(memory._load_canonical_store())
+        store = memory._load_canonical_store()
+        # Whichever store sealed it: leaving a message out is the safe mistake here.
+        sealed = {text for _, text in sealed_messages(memory._load_raw_store(), store, "")}
+        left_out = forgotten_messages(store) | sealed
         for entry in sourced:
-            if entry["source"] in forgotten:
+            if entry["source"] in left_out:
                 del entry["source"]
     return {"memories": memories}
 
@@ -474,6 +604,7 @@ def build_omp_server(runtime: OmpRuntime) -> "mcp.server.lowlevel.Server":
             return runtime.forget(arguments)
         return _error(f"unknown tool {name!r}")
 
+    _protect_arguments(server)
     return server
 
 

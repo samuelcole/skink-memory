@@ -278,6 +278,11 @@ async def test_the_omp_surface_serves_the_runtime_calls_with_app_set_provenance(
             }
             assert {t.name for t in (await session.list_tools()).tools} == {"remember", "recall", "lookup", "forget"}
 
+            # A rejected argument may hold what the user typed. It isn't repeated.
+            for name, wrong in (("remember", {"body": {"text": "PIN: 9031"}}), ("recall", {"query": {"text": "PIN: 9031"}})):
+                rejected = await session.call_tool(name, wrong)
+                assert rejected.isError and "9031" not in rejected.model_dump_json()
+                assert rejected.content[0].text == "Invalid tool arguments."
             refused = await session.call_tool("remember", {"body": "The user likes jazz."})
             assert refused.isError
 

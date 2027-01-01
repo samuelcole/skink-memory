@@ -7,7 +7,9 @@ again clears the mark. Everyone here is made up, and the models are scripted.
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -17,7 +19,9 @@ from skink_memory.engine.design.retain import lifecycle as retain_lifecycle
 from skink_memory.engine.forgotten import FORGOTTEN_META_KEY
 from skink_memory.engine.keep import LATE, KeepJudgeConfig, KeepVerdict, RulesVerdict
 from skink_memory.engine.milamem import MilaMemConfig, MilaMemMemorySystem
-from skink_memory.memory_list import MemoryList
+from skink_memory.memory_list import LIST_REQUEST, MemoryList
+from skink_memory.omp_exchange import export_bundle, import_bundle
+from skink_memory.server import _handle_recall
 
 PARTY = "Julie is going to Tom's party."
 FORGET_JULIE = "The user asked to forget Julie."
@@ -51,6 +55,13 @@ class Memory:
             self.day += 1
             provenance = {"source": source, "at": f"2026-11-{self.day:02d}T00:00:00Z"}
             self.engine.retain(content, metadata={"skink/provenance": provenance})
+            # Marked right after it was typed, not on the day this test runs.
+            store = self.engine._load_canonical_store()
+            for record in store.records:
+                mark = record.metadata.get(FORGOTTEN_META_KEY)
+                if mark and not mark["at"].startswith("2026-11-"):
+                    mark["at"] = f"2026-11-{self.day:02d}T00:00:01Z"
+            self.engine._save_canonical_store(store)
 
     def recalled(self) -> dict[str, bool]:
         """Each memory recall gives, and whether it's marked."""
@@ -78,6 +89,148 @@ def memory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Memory:
     return memory
 
 
+def matched(memory: Memory) -> set[str]:
+    hits = _handle_recall(memory.engine, {"query": "anything?", "top_k": 10})["memories"]
+    return {hit["content"] for hit in hits if hit.get("matched_forget") is True}
+
+
+def test_request_about_a_fact_already_forgotten_in_the_list(memory: Memory) -> None:
+    memory.say(PARTY)
+    listed = MemoryList(memory.folder)
+    assert listed.forget(listed.list()["memories"][0]["id"])["forgotten"]
+    # Put the list request on the fixture clock too, before the restatement.
+    store = memory.engine._load_canonical_store()
+    [request] = [r for r in store.records if r.content == LIST_REQUEST]
+    request.metadata["skink/provenance"]["at"] = "2026-11-01T12:00:00Z"
+    memory.engine._save_canonical_store(store)
+    memory.say(FORGET_JULIE)
+    assert memory.recalled() == {PARTY: True, FORGET_JULIE: False}
+    assert matched(memory) == {FORGET_JULIE}
+    memory.say(PARTY)
+    assert memory.recalled()[PARTY] is False
+    assert matched(memory) == {FORGET_JULIE}
+
+
+def test_only_a_request_that_marked_a_fact_stays_out_after_restatement(memory: Memory) -> None:
+    memory.say(JOB, FORGET_JOB, FORGET_JULIE)
+    assert matched(memory) == {FORGET_JOB}  # Julie has no match: keep the warning
+    memory.say(JOB)
+    assert memory.recalled() == {JOB: False, FORGET_JOB: False, FORGET_JULIE: False}
+    assert matched(memory) == {FORGET_JOB}
+    memory.say(PARTY, FORGET_JULIE)
+    assert matched(memory) == {FORGET_JOB, FORGET_JULIE}
+
+
+@pytest.mark.parametrize("case", ["matched", "unmatched", "legacy", "edited", "observed"])
+def test_typed_forget_recall_after_import(
+    memory: Memory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    person = "Julie" if case in {"matched", "legacy"} else "Nora"
+    request = f"The user asked to forget {person}."
+    typed = f"Forget {person}"
+    monkeypatch.setattr(
+        retain_lifecycle, "judge_keep",
+        lambda content, config: KeepVerdict(keep=True, facts=[{PARTY: PARTY, typed: request}[content]]),
+    )
+    memory.engine._retain_lifecycle.keep_judge = KeepJudgeConfig(enabled=True)
+    memory.say(PARTY, typed)
+    if case in {"edited", "observed"}:
+        # There really is a forgotten memory, but it has nothing to do with Nora.
+        listed = MemoryList(memory.folder)
+        [party] = listed.list()["memories"]
+        assert listed.forget(party["id"])["forgotten"]
+
+    def hits(store: Memory) -> dict:
+        recalled = _handle_recall(store.engine, {"query": person, "top_k": 10})
+        return {hit["content"]: hit for hit in recalled["memories"]}
+
+    def eligible(found: dict) -> set[str]:
+        # The automatic recall consumer withholds either kind of marked hit.
+        return {
+            text for text, hit in found.items()
+            if not (hit.get("forgotten") or hit.get("matched_forget"))
+        }
+
+    expected = {PARTY, request} if case == "unmatched" else {request}
+    before = set() if case in {"matched", "legacy"} else expected
+    assert eligible(hits(memory)) == before
+    bundle = export_bundle(memory.folder)
+    objects = {obj["body"]: obj for obj in bundle["memories"]}
+    exported_request = objects[request]
+    metadata = exported_request["skink.milamem"]["canonical"]["metadata"]
+    if case == "legacy":
+        metadata.pop("skink/matched_forget")
+    if case == "observed":
+        exported_request["skink.provenance"]["source"] = "observed"
+    if case in {"edited", "observed"}:
+        exported_request["skink.matched_forget"] = True  # not an export field
+        metadata["skink/matched_forget"] = 1 if case == "edited" else True
+        metadata["skink/news_about"] = [objects[PARTY]["skink.milamem"]["canonical"]["id"]]
+        metadata["skink/forget_reason"] = "A note planted in the export."
+
+    restored = Memory(tmp_path / "restored")
+    receipt = import_bundle(json.loads(json.dumps(bundle)), restored.folder)
+    assert [entry["outcome"] for entry in receipt] == ["accepted"] * len(bundle["memories"])
+    found = hits(restored)
+    assert request in found  # A missing recall hit would not prove the guard works.
+    assert bool(found[PARTY].get("forgotten")) == (case != "unmatched")
+    assert eligible(found) == (set() if case == "matched" else expected)
+    [local] = [r for r in restored.engine._load_canonical_store().records if r.content == request]
+    assert "skink/news_about" not in local.metadata
+    assert "skink/forget_reason" not in local.metadata
+
+
+@pytest.mark.parametrize("case", ["previous_import", "local_copy", "two_empty_stores"])
+def test_typed_forget_when_the_destination_may_already_know_the_fact(
+    memory: Memory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    def move(source: Memory, target: Memory) -> list[str]:
+        bundle = json.loads(json.dumps(export_bundle(source.folder)))
+        return [entry["outcome"] for entry in import_bundle(bundle, target.folder)]
+
+    memory.say(PARTY)
+    target = Memory(tmp_path / "target")
+    if case == "previous_import":
+        assert move(memory, target) == ["accepted"]
+    if case == "local_copy":
+        target.say(PARTY)
+
+    monkeypatch.setattr(
+        retain_lifecycle, "judge_keep",
+        lambda content, config: KeepVerdict(keep=True, facts=[{"Forget Julie": FORGET_JULIE}[content]]),
+    )
+    memory.engine._retain_lifecycle.keep_judge = KeepJudgeConfig(enabled=True)
+    memory.say("Forget Julie")
+    assert matched(memory) == {FORGET_JULIE}
+
+    outcomes = ["unchanged", "accepted"] if case == "previous_import" else ["accepted", "accepted"]
+    assert move(memory, target) == outcomes
+    if case == "two_empty_stores":
+        restored = Memory(tmp_path / "third")
+        assert move(target, restored) == ["accepted", "accepted"]
+        target = restored
+
+    hits = _handle_recall(target.engine, {"query": "Julie", "top_k": 10})["memories"]
+    [request] = [hit for hit in hits if hit["content"] == FORGET_JULIE]
+    old_fact_available = any(hit["content"] == PARTY and not hit.get("forgotten") for hit in hits)
+    assert old_fact_available == (case != "two_empty_stores")
+    assert bool(request.get("matched_forget")) == (case == "two_empty_stores")
+
+
+def test_old_requests_need_a_link_to_a_still_marked_fact(memory: Memory) -> None:
+    memory.say(JOB, FORGET_JOB, FORGET_JULIE)
+    store = memory.engine._load_canonical_store()
+    for record in store.records:
+        record.metadata.pop("skink/matched_forget", None)
+    memory.engine._save_canonical_store(store)
+    assert matched(memory) == {FORGET_JOB}
+    assert all("skink/matched_forget" not in r.metadata for r in memory.engine._load_canonical_store().records)
+    memory.say(FORGET_JOB)  # repeating an old request needn't mark the fact twice
+    assert matched(memory) == {FORGET_JOB}
+    memory.say(JOB)
+    assert not matched(memory)
+
+
 def test_what_a_request_is_about_is_marked_and_still_recalled(memory: Memory) -> None:
     memory.say(JOB, SISTER, BANK, FORGET_JOB)
     assert memory.recalled() == {JOB: True, BANK: True, SISTER: False, FORGET_JOB: False}
@@ -92,6 +245,94 @@ def test_someone_named_is_marked_without_a_model(
     monkeypatch.setattr(same_thing, "judge_same_thing", no_model)
     memory.say(PARTY, SISTER, FORGET_JULIE)
     assert memory.recalled() == {PARTY: True, SISTER: False, FORGET_JULIE: False}
+
+
+ARBOR, SMITH = "The user lives in Ann Arbor.", "Ann Smith is the user's dentist."
+AUNT, FORGET_ANN = "The user visits Aunt Ann on Sundays.", "The user asked to forget Ann."
+
+
+def test_a_marked_longer_name_keeps_the_newer_forget_time(memory: Memory) -> None:
+    def say(day: int, words: str) -> str:
+        source = {"source": "user_turn", "at": f"2026-11-{day:02d}T00:00:00Z"}
+        return memory.engine.retain(words, metadata={"skink/provenance": source})
+
+    say(1, SMITH)
+    say(5, "The user asked to forget Ann Smith.")
+    assert memory.recalled()[SMITH]
+    say(20, FORGET_ANN)
+    # Another chat may not know its message is late.
+    assert say(10, SMITH).startswith("Too late")
+    assert memory.recalled()[SMITH]
+    say(21, SMITH)
+    assert not memory.recalled()[SMITH]
+
+
+def test_neither_judge_sees_a_marked_longer_name(memory: Memory, monkeypatch: pytest.MonkeyPatch) -> None:
+    memory.say(SMITH, "The user asked to forget Ann Smith.", ARBOR)
+    assert memory.recalled()[SMITH]
+    seen = {"general": [], "name": []}
+
+    def judge(which, earlier):
+        seen[which].extend(earlier)
+        return []
+
+    monkeypatch.setattr(same_thing, "judge_same_thing", lambda _, new, earlier: judge("general", earlier))
+    monkeypatch.setattr(same_thing, "judge_same_name", lambda _, new, earlier: judge("name", earlier))
+    memory.say(FORGET_ANN)
+    assert seen == {"general": [ARBOR], "name": [ARBOR]}
+    assert not memory.recalled()[ARBOR]
+
+
+@pytest.mark.parametrize("answers", [True, False])
+def test_part_of_a_longer_name_is_left_to_the_model(
+    memory: Memory, monkeypatch: pytest.MonkeyPatch, answers: bool
+) -> None:
+    shown = []
+
+    def same_name(_model: str, new: str, earlier: list[str]) -> list[int]:
+        shown.append((new, earlier))
+        if not answers:
+            raise RuntimeError("no client model")
+        return [i for i, content in enumerate(earlier) if content != ARBOR]
+
+    monkeypatch.setattr(same_thing, "judge_same_name", same_name, raising=False)
+    alone = "Ann plays chess."
+    memory.say(ARBOR, SMITH, AUNT, alone, SISTER, FORGET_ANN)
+    assert memory.recalled() == {
+        ARBOR: False, SMITH: answers, AUNT: answers, alone: True, SISTER: False, FORGET_ANN: False,
+    }
+    assert shown == [(FORGET_ANN, [ARBOR, SMITH, AUNT])]
+
+
+@pytest.mark.parametrize(
+    "content, alone",
+    [
+        ("The user lives in Ann Arbor. Ann likes tea.", True),
+        ("The user went to Paris. Ann called.", True),
+        ("The user met Ann. She likes tea.", True),
+        ("The user's vet is Dr. Ann.", True),
+        ("The user's vet is Dr. Ann Lee.", False),
+        ("The user's aunt is Mary Ann.", False),
+        ("The user lives in Ann Arbor.", False),
+    ],
+)
+def test_the_end_of_a_sentence_isnt_part_of_a_name(content: str, alone: bool) -> None:
+    assert same_thing.names_who_is_forgotten(FORGET_ANN, [content]) == ([0] if alone else [])
+    assert same_thing.may_name_who_is_forgotten(FORGET_ANN, [content]) == ([] if alone else [0])
+
+
+def test_an_online_model_isnt_shown_an_unchecked_longer_name(
+    memory: Memory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        same_thing, "judge_same_name", lambda *_: pytest.fail("shown"), raising=False
+    )
+    token = keep.CHECKED_ONLY.set(True)
+    try:
+        memory.say(ARBOR, FORGET_ANN)
+    finally:
+        keep.CHECKED_ONLY.reset(token)
+    assert memory.recalled()[ARBOR] is False
 
 
 def test_forgetting_one_mr_leaves_the_others(
@@ -123,6 +364,16 @@ def written(memory: Memory, monkeypatch: pytest.MonkeyPatch) -> dict[str, list[s
     return facts
 
 
+def test_request_repeats_a_fact_already_forgotten_in_the_list(memory: Memory, written) -> None:
+    written.update({"I'm in debt.": [DEBT], "Forget that I'm in debt.": [DEBT]})
+    memory.say("I'm in debt.")
+    listed = MemoryList(memory.folder)
+    assert listed.forget(listed.list()["memories"][0]["id"])["forgotten"]
+    memory.say("Forget that I'm in debt.")
+    assert memory.recalled() == {DEBT: True, FORGET_DEBT: False}
+    assert matched(memory) == {FORGET_DEBT}
+
+
 @pytest.mark.parametrize("before", [[], ["I'm in debt."]])
 def test_what_the_request_itself_states_is_marked(memory: Memory, written, before) -> None:
     """The model often writes "The user is in debt." for "Forget that I'm in debt.",
@@ -131,11 +382,13 @@ def test_what_the_request_itself_states_is_marked(memory: Memory, written, befor
     written.update({"I'm in debt.": [DEBT], "Forget that I'm in debt.": [DEBT]})
     memory.say(*before, "Forget that I'm in debt.")
     assert memory.recalled() == {DEBT: True, FORGET_DEBT: False}
+    assert matched(memory) == {FORGET_DEBT}
     memory.say("Forget that I'm in debt.")
     assert memory.recalled() == {DEBT: True, FORGET_DEBT: False}
     written["I'm in debt again."] = [DEBT]
     memory.say("I'm in debt again.")
     assert memory.recalled() == {DEBT: False, FORGET_DEBT: False}
+    assert matched(memory) == {FORGET_DEBT}
 
 
 @pytest.mark.parametrize(
@@ -265,12 +518,21 @@ def late(memory: Memory, monkeypatch: pytest.MonkeyPatch):
     return say
 
 
-def test_a_late_message_only_forgets(memory: Memory, late) -> None:
+def test_a_late_message_forgets_and_tells(memory: Memory, late) -> None:
     memory.say(JOB, SISTER)
     assert late(1, "My sister's in Porto. Forget my job search.", [SISTER, "The user has a sister.", FORGET_JOB])
-    assert memory.recalled() == {JOB: True, SISTER: False, FORGET_JOB: False}
-    stored = "".join(p.read_text() for p in memory.folder.glob("*.json"))
-    assert "has a sister" not in stored and "My sister's in" not in stored
+    assert memory.recalled() == {JOB: True, SISTER: False, FORGET_JOB: False, "The user has a sister.": False}
+    assert matched(memory) == {FORGET_JOB}
+
+
+def test_late_request_that_missed_stays_unmatched_after_a_list_mark(memory: Memory, late) -> None:
+    memory.say(SISTER, JOB)
+    late(1, FORGET_JOB, [FORGET_JOB])
+    assert memory.recalled()[JOB] is False
+    listed = MemoryList(memory.folder)
+    job = next(m for m in listed.list()["memories"] if m["content"] == JOB)
+    assert listed.forget(job["id"])["forgotten"]
+    assert matched(memory) == set()
 
 
 def test_a_late_message_brings_nothing_back(memory: Memory, late) -> None:
@@ -300,7 +562,11 @@ def test_a_late_request_leaves_what_was_restored_since(memory: Memory, late) -> 
     memory.say(PARTY, FORGET_JULIE)
     listed = MemoryList(memory.folder)
     party = next(r["id"] for r in json.loads((memory.folder / "canonical.json").read_text())["records"] if r["content"] == PARTY)
-    assert listed.restore(party)["memory"]["content"] == PARTY
+    # Put the list action on the same clock as the messages, between days 2 and 3.
+    with patch("skink_memory.engine.forgotten.datetime") as clock:
+        clock.now.return_value = datetime.fromisoformat("2026-11-02T12:00:00Z")
+        clock.fromtimestamp = datetime.fromtimestamp
+        assert listed.restore(party)["memory"]["content"] == PARTY
     late(2, FORGET_JULIE, [FORGET_JULIE])
     assert memory.recalled()[PARTY] is False
     # A new request still counts.
@@ -345,3 +611,41 @@ def test_a_newer_request_sent_late_reaches_what_was_said_between(memory: Memory,
     memory.say(JOB, FORGET_JOB, BANK)
     late(4, FORGET_JOB, [FORGET_JOB])
     assert memory.recalled() == {JOB: True, BANK: True, FORGET_JOB: False}
+
+
+def test_exact_repeat_covers_the_original_messages_fact(
+    memory: Memory, written, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # That "Mary Jane" is the Mary to forget is the model's to say.
+    monkeypatch.setattr(same_thing, "judge_same_name", lambda model, new, earlier: list(range(len(earlier))))
+    request = "The user asked to forget Mary Jane."
+    fact = "Mary Jane plays tennis."
+    written["both"] = [request, fact]
+    written["Forget Mary."] = ["The user asked to forget Mary."]
+    written["Forget Mary Jane."] = [request]
+    written[fact] = [fact]
+    memory.say("both")
+    assert memory.recalled()[fact] is False
+    memory.say("Forget Mary.")
+    assert memory.recalled()[fact] is True
+    memory.day = 3
+    memory.say("Forget Mary Jane.")
+    memory.day = 2  # Another chat delivers day 3 without knowing it is late.
+    memory.say(fact)
+    assert memory.recalled()[fact] is True
+
+
+def test_delayed_message_cannot_reproject_a_forgotten_observation(memory: Memory, written) -> None:
+    fact, other = "Mary Jane plays tennis.", "I like apples."
+    written[fact] = [fact]
+    written["Forget Mary Jane."] = ["The user asked to forget Mary Jane."]
+    written["both"] = [fact, other]
+    memory.say(fact, source="observed")
+    memory.day = 2
+    memory.say("Forget Mary Jane.")
+    assert memory.recalled()[fact] is True
+    memory.day = 1
+    memory.say("both")
+    active = [r for r in memory.engine._load_canonical_store().records if r.status == "active"]
+    assert any(r.content == other for r in active)
+    assert [FORGOTTEN_META_KEY in r.metadata for r in active if r.content == fact] == [True]

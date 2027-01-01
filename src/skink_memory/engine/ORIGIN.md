@@ -28,4 +28,6 @@ It was copied from HEAMS commit `c09771f7978646e90580d974e90d92574eeba66e`:
 
 Other changes after the copy are in this repo's history. MilaMem at the commit above stays a development dependency, so `tests/test_engine_fork.py` can check that a store either one writes recalls the same in the other.
 
+- `keep.py`, `milamem.py`, `design/retain/lifecycle.py`: only newly marked `observed` visits skip the model comparison and use an exact per-site repeat check. Online recall can separately opt in to these visits without calling them checked. `milamem.py` and `recall_strategies.py` let the server empty the embedding cache when history is cleared: its keys contain memory text.
+
 Skink makes changes here from real use, and offers what it learns back to the HEAMS team as feedback, with evidence.

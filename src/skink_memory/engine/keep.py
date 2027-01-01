@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Callable
 from contextvars import ContextVar
 from typing import Any
 
@@ -23,14 +24,22 @@ CUT = "…"
 # On a memory the model wrote from a message: the message, as the user typed it.
 DERIVED_FROM_META_KEY = "skink/derived_from"
 # On a memory from a message that a model looked for passwords in and found none.
-# One without it, such as any from before this was done, is never for an online
-# model. Cutting one out isn't enough: a fact can still spell it, or have a part.
+# Cutting a password out isn't enough: a fact can still spell it, or have a part.
 CHECKED_META_KEY = "skink/checked"
-# Set for one call: the model is an online one, so it's given only those.
+# Only the app can record a browsing visit. Permission to recall one is
+# separate from checking for secrets, and never extends to a comparison.
+BROWSING_META_KEY = "skink/browsing"
+VISITS_META_KEY = "skink/visits"
+RECALL_BROWSING: ContextVar[bool] = ContextVar("recall_browsing", default=False)
+# Set for one call: the model is an online one.
 CHECKED_ONLY: ContextVar[bool] = ContextVar("checked_only", default=False)
 # Set for one call: the user has typed or changed something since this message.
-# Only what it asks to forget still counts, and not for anything newer.
+# It counts from when it was typed, and never against anything newer.
 LATE: ContextVar[bool] = ContextVar("late", default=False)
+
+# Called by a save right before its first write, with the ID of its raw record,
+# whether the canonical store is the last file it writes, and its answer (turns.py).
+SAVING: ContextVar[Callable[[str, bool, str], None] | None] = ContextVar("saving", default=None)
 
 # A small model copies its examples. One that began "My cousin Ottoline" often
 # made a cousin of someone a message named, so none here says who a named person
@@ -39,7 +48,8 @@ KEEP_SYSTEM_PROMPT = (
     "You decide whether a message a person typed to their assistant should be "
     "remembered about them. Keep it when it states something about the "
     "person: a fact about them, their life, their home or something they own, "
-    "a preference, or an instruction about how to treat them "
+    "a preference, something they or someone in their life wants, needs or "
+    "hopes for, or an instruction about how to treat them "
     "from now on, including corrections and being told to forget someone or "
     "something in their life. Also keep news about their health, "
     "relationships, work, home or habits, even if it may not last: that "
@@ -55,7 +65,8 @@ KEEP_SYSTEM_PROMPT = (
     "out the rest of the message. Write only what the message says; don't "
     "guess, and keep any doubt it expresses, such as \"might\". Leave nothing "
     "out that it says about the people in their life: who someone is to them, "
-    "if it says so, is one fact, and what that person does is another. "
+    "if it says so, is one fact, and what that person does, wants or "
+    "needs is another. "
     "Whatever language they write in, when told to forget something, keep it "
     "and write that the user asked to forget it, such as \"The user asked to "
     "forget their old job.\"; it doesn't mean the opposite is true. Never "

@@ -355,6 +355,37 @@ async def test_the_new_words_of_a_memory_are_looked_at(tmp_path) -> None:
         assert await reworded("The user lives in York.", "The user lives in Hull.") and len(judged) == 1
 
 
+async def test_only_an_eligible_reason_goes_to_the_selected_model(tmp_path):
+    facts = ['I like tea.', 'I live in Hull.', 'I play guitar.', 'I own a bike.']
+    answer = _asks({fact: [fact] for fact in facts}, [])
+    async with mcp_client(backend='milamem', storage=tmp_path, llm='client', sampling_callback=answer) as session:
+        for day, fact in enumerate(facts, 1):
+            await session.call_tool('retain', {'content': fact}, meta=_said(day))
+    for fact in facts[2:]:
+        _older(tmp_path, fact)
+    seen = []
+
+    async def check(context, params):
+        text = ''.join(m.content.text for m in params.messages)
+        seen.append(text)
+        reply = {'keep': False, 'facts': [], 'secrets': ['9031'] if '9031' in text else [], 'reason': 'checked'}
+        return types.CreateMessageResult(
+            role='assistant', content=types.TextContent(type='text', text=json.dumps(reply)), model='test'
+        )
+
+    async with mcp_client(backend='milamem', storage=tmp_path, llm='client', sampling_callback=check) as session:
+        rows = (await session.call_tool('memory_list', {})).structuredContent['memories']
+        ids = {row['content']: row['id'] for row in rows}
+        for fact, reason, online, kept in zip(facts, ['Changed tastes', 'PIN 9031', 'Never send', 'Sold it'],
+                                              [True, True, True, False], [True, False, False, True], strict=True):
+            result = await session.call_tool('memory_forget', {'id': ids[fact], 'reason': reason, 'checked_only': online})
+            assert result.structuredContent == {'forgotten': True, 'reason_kept': kept}
+    assert seen == ['Message:\nChanged tastes', 'Message:\nPIN 9031', 'Message:\nSold it']
+    disk = ''.join(path.read_text() for path in tmp_path.rglob('*.json'))
+    assert 'Never send' not in disk and 'PIN 9031' not in disk
+    assert 'Changed tastes' in disk and 'Sold it' in disk
+
+
 async def test_an_edited_memory_is_unchecked_without_an_answer(tmp_path) -> None:
     answer = _asks({"say 1": ["The user's bank is Harbour."]}, [])
     async with mcp_client(backend="milamem", storage=tmp_path, llm="client", sampling_callback=answer) as session:
@@ -395,10 +426,12 @@ async def test_what_the_service_answers_about_a_late_message(tmp_path) -> None:
         assert await said(1, "Karl has a bakery") == {"stored": True}
         assert await said(2, "How are you?") == {"stored": True, "kept": False}
         assert await said(4, "Karl moved in") == {"stored": True}
-        assert await said(3, "Karl has a bakery", late=True) == {"stored": False, "reason": TOO_LATE}
+        assert await said(2, "Karl has a bakery", late=True) == {"stored": True}
         shown.clear()
         assert await said(3, "Forget Karl", late=True) == {"stored": True}
         assert since not in "".join(shown), "the model isn't shown what's newer"
+        assert await listed() == {since}
+        assert await said(2, "Karl has a bakery", late=True) == {"stored": False, "reason": TOO_LATE}
         assert await listed() == {since}
         silent = True
         assert await said(5, "Forget Karl.") == {"stored": False, "reason": NOT_JUDGED_BUT_FORGOT, "forgot": True}

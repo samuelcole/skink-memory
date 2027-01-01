@@ -18,6 +18,8 @@ from skink_memory.engine.heams_api.api import (
 )
 from pydantic import BaseModel, Field, model_validator
 
+from skink_memory.private_files import write_private
+
 from . import model_calls, same_thing
 from .consolidation import ConsolidationConfig
 from .dedup_strategies import (
@@ -69,7 +71,8 @@ from .recall_strategies import (
     build_recall_strategy,
 )
 from .temporal import parse_temporal_timestamp
-from .keep import CHECKED_META_KEY, CHECKED_ONLY, KeepJudgeConfig
+from .forgotten import for_recall
+from .keep import BROWSING_META_KEY, CHECKED_META_KEY, CHECKED_ONLY, RECALL_BROWSING, VISITS_META_KEY, KeepJudgeConfig
 
 STATE_SCHEMA_VERSION = 1
 
@@ -259,6 +262,9 @@ class MilaMemMemorySystem(BaseMemorySystem):
             self._delete_strategy,
             query_planner=self._delete_query_planner,
         )
+        # Refuse a store that can't be read now, not at the first save.
+        self._load_raw_store()
+        self._load_canonical_store()
 
     def prime_memory_entries(self, entries: list[MemoryEntry]) -> None:
         for entry in entries:
@@ -383,6 +389,12 @@ class MilaMemMemorySystem(BaseMemorySystem):
             return {}
         return raw if isinstance(raw, dict) else {}
 
+    def clear_embedding_cache(self) -> None:
+        """History removal also erases the text in cache keys. The server
+        excludes recall and other writes until both stores are updated."""
+        self._embedding_cache.clear()
+        self._save_embedding_cache()
+
     def _save_embedding_cache(self) -> None:
         path = self.config.embedding_cache_path
         if path is None:
@@ -392,10 +404,21 @@ class MilaMemMemorySystem(BaseMemorySystem):
             if snapshot is None:
                 return
             vectors, revision = snapshot
-            os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-            with open(path, "w", encoding="utf-8") as handle:
-                json.dump(vectors, handle)
+            # Its keys are the memories' own words.
+            write_private(Path(path), json.dumps(vectors))
             self._embedding_cache.mark_persisted(revision)
+
+    def _forget_embeddings(self, contents: list[str], kept: list[CanonicalMemoryRecord]) -> None:
+        """Skink: takes the words of a message that isn't saved after all out of
+        the cache, whose keys they are. Words that a memory has too stay."""
+        models = {self.config.dedup_strategy.embed_model, self.config.recall_strategy.embed_model}
+        retrieval = self.config.delete_strategy.top_k_llm.retrieval_strategy
+        if retrieval is not None:
+            models.add(retrieval.embed_model)
+        for content in set(contents) - {record.content for record in kept}:
+            for model in models:
+                self._embedding_cache.remove(self._entry_cache_key_for(model)(MemoryEntry(content=content)))
+        self._save_embedding_cache()
 
     @staticmethod
     def _entry_cache_key_for(embed_model: str) -> Any:
@@ -517,14 +540,23 @@ class MilaMemMemorySystem(BaseMemorySystem):
     ) -> MemoryOperationResult:
         # Recall reads the canonical (deduplicated) store, not raw; excludes
         # superseded records unless recall_redirect_superseded is set.
+        # Skink: the app answers after this and saves later, which needs the
+        # log. If it can't be read, the answer mustn't promise to remember.
+        self._load_raw_store()
         outcome = self._recall_lifecycle.run(
             self,
             query,
             [
                 record
-                for record in self._load_canonical_store().records
+                for record in for_recall(self._load_canonical_store().records)
+                # A single stay belongs in Settings, not in the model's choices.
+                if VISITS_META_KEY not in record.metadata or len(record.metadata[VISITS_META_KEY]) >= 2
                 # Skink: an online model is given only these.
-                if not CHECKED_ONLY.get() or CHECKED_META_KEY in record.metadata
+                if not CHECKED_ONLY.get() or CHECKED_META_KEY in record.metadata or (
+                    RECALL_BROWSING.get()
+                    and record.metadata.get(BROWSING_META_KEY) is True
+                    and (record.metadata.get("skink/provenance") or {}).get("source") == "observed"
+                )
             ],
             top_k=top_k,
         )
@@ -567,16 +599,7 @@ class MilaMemMemorySystem(BaseMemorySystem):
     def _delete_impl(self, query: str) -> MemoryOperationResult:
         stripped_query = query.strip()
         strategy = self.config.delete_strategy.selection_mode.value
-        raw_store = self._load_raw_store()
-        raw_store.records.append(
-            RawMemoryRecord(
-                id=uuid.uuid4().hex,
-                content=query,
-                metadata={"record_type": "delete_request"},
-                sequence=_next_sequence(raw_store.records),
-            )
-        )
-        self._save_raw_store(raw_store)
+
         if not stripped_query:
             message = "Delete request requires a non-empty query."
             return MemoryOperationResult(
@@ -602,7 +625,19 @@ class MilaMemMemorySystem(BaseMemorySystem):
                 },
             )
 
+        # Read before the request is recorded, so a store that can't be read
+        # leaves nothing changed.
         canonical_store = self._load_canonical_store()
+        raw_store = self._load_raw_store()
+        raw_store.records.append(
+            RawMemoryRecord(
+                id=uuid.uuid4().hex,
+                content=query,
+                metadata={"record_type": "delete_request"},
+                sequence=_next_sequence(raw_store.records),
+            )
+        )
+        self._save_raw_store(raw_store)
 
         def rank_delete_candidates(
             entries: list[MemoryEntry],
@@ -686,6 +721,7 @@ class MilaMemMemorySystem(BaseMemorySystem):
                 status="skipped",
                 result={"summary": summary, "supported": True, "changed_count": 0},
             )
+        self._load_raw_store()  # Don't rewrite canonical if its source log can't be read.
         outcome = self._consolidation_lifecycle.run(self)
         if outcome.changed_count:
             summary = (
