@@ -315,8 +315,9 @@ class _Store:
         imported = record.metadata.get(exchange.OMP_META_KEY)
         skink_provenance = record.metadata.get(PROVENANCE_META_KEY)
         if imported is not None and exchange.REVISION_META_KEY not in record.metadata:
-            sealed = exchange.sealed_messages(self.raw, self.canonical, self.origin)
-            held = exchange.without_sealed_message(imported["object"], origin, sealed)
+            messages = exchange.withheld_messages(self.raw, self.canonical, self.origin)
+            held = exchange.without_message(imported["object"], origin, messages.sealed)
+            held = exchange.without_message(held, origin, messages.changed, exchange.CHANGED)
             memory = {k: v for k, v in held.items() if k not in WITHHELD_ON_READ}
             memory["provenance"] = [*(memory.get("provenance") or []), *_contributors(skink_provenance, self.origin)]
         else:

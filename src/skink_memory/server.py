@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import time
 from contextlib import nullcontext
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import anyio
@@ -14,7 +15,7 @@ import mcp.server.lowlevel
 import mcp.server.stdio
 import mcp.types as types
 from skink_memory.engine.heams_api.api import BaseMemorySystem
-from skink_memory.engine.forgotten import FORGOTTEN_META_KEY, MATCHED_FORGET, forgotten_messages
+from skink_memory.engine.forgotten import FORGOTTEN_META_KEY, MATCHED_FORGET
 from skink_memory.engine.design.retain.lifecycle import (
     NOT_JUDGED,
     NOT_JUDGED_BUT_FORGOT,
@@ -46,7 +47,7 @@ from skink_memory.agent_maps import (
 )
 from skink_memory.engine.model_calls import set_client_completer
 from skink_memory.memory_list import LIST_LIMIT_DEFAULT, LIST_LIMIT_MAX, MemoryList
-from skink_memory.omp_exchange import sealed_messages
+from skink_memory.omp_exchange import known_origin, withheld_messages
 from skink_memory.omp_runtime import CAPABILITIES, OmpRuntime
 from skink_memory.provenance import (
     PROVENANCE_META_KEY,
@@ -475,14 +476,14 @@ def _handle_recall(memory: MilaMemMemorySystem, arguments: dict[str, Any]):
         if score is not None:
             entry["score"] = float(score)
         memories.append(entry)
-    # One message can hold several memories. Once one is forgotten or sealed, nothing would
-    # say which of the message's words that is about, so it goes with none of them.
+    # One message can hold several memories. Once one is forgotten, edited, deleted or sealed,
+    # nothing would say which of the message's words that is about, so it goes with none of them.
     sourced = [entry for entry in memories if "source" in entry]
     if sourced:
-        store = memory._load_canonical_store()
-        # Whichever store sealed it: leaving a message out is the safe mistake here.
-        sealed = {text for _, text in sealed_messages(memory._load_raw_store(), store, "")}
-        left_out = forgotten_messages(store) | sealed
+        # Whichever store it's from: leaving a message out is the safe mistake here.
+        origin = known_origin(Path(memory.config.canonical_store_path).parent)
+        held = withheld_messages(memory._load_raw_store(), memory._load_canonical_store(), origin)
+        left_out = {text for _, text in held.sealed | held.changed}
         for entry in sourced:
             if entry["source"] in left_out:
                 del entry["source"]

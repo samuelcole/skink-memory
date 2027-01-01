@@ -13,7 +13,7 @@ import pytest
 from omp_validate import validate_export
 from skink_memory.backends import build_memory_system
 from skink_memory.cli import run_export
-from skink_memory.engine import keep
+from skink_memory.engine import keep, same_thing
 from skink_memory.memory_list import MemoryList
 from skink_memory.omp_exchange import export_bundle, import_bundle
 from skink_memory.omp_runtime import OmpRuntime
@@ -220,6 +220,268 @@ def test_dedup_can_attach_a_local_message_to_an_imported_fact(store, tmp_path, t
             import_bundle(older, restored)
         assert DIET in _export(restored)
         assert "Biscuit" not in json.dumps(export_bundle(restored))
+
+
+@pytest.fixture
+def repeated_fact_store(tmp_path, monkeypatch) -> Path:
+    """A checked fact appears again in a second message with another fact."""
+    first = "My dog is named Biscuit."
+    facts = {first: [DOG], MESSAGE: [DIET, DOG]}
+
+    def judged(**kwargs):
+        asked = json.dumps(kwargs, default=str)
+        extracted = next(value for said, value in facts.items() if said in asked)
+        reply = json.dumps({"keep": True, "facts": extracted})
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=reply))])
+
+    monkeypatch.setattr(keep, "completion", judged)
+    storage = tmp_path / "repeat"
+    # Without a model, repeats aren't matched: both copies would be kept.
+    memory = build_memory_system("milamem", storage_dir=storage, llm="client", embedding="st:all-MiniLM-L6-v2")
+    for minute, said in enumerate(facts):
+        memory.retain(said, metadata={PROVENANCE_META_KEY: {**USER_TURN, "at": f"2026-12-06T10:0{minute}:00Z"}})
+    return storage
+
+
+@pytest.mark.parametrize("change", ["forget", "edit"])
+def test_recall_of_a_sibling_omits_the_old_words_after_a_list_change(repeated_fact_store, change):
+    storage = repeated_fact_store
+
+    def recall():
+        return _handle_recall(_memory(storage), {"query": "vegetarian", "top_k": 10, "with_source": True})["memories"]
+
+    before = recall()
+    assert [(hit["content"], hit.get("checked")) for hit in before if hit["content"] == DOG] == [(DOG, True)]
+    assert [hit.get("source") for hit in before if hit["content"] == DIET] == [MESSAGE]
+    listed = MemoryList(storage)
+    [dog] = [m for m in listed.list()["memories"] if m["content"] == DOG]
+    if change == "forget":
+        assert listed.forget(dog["id"]) == {"forgotten": True}
+    else:
+        changed = "The user's dog is called Waffle."
+        assert listed.edit(dog["id"], changed, USER_TURN)["memory"]["content"] == changed
+    [sibling] = [hit for hit in recall() if hit["content"] == DIET]
+    assert "Biscuit" not in sibling.get("source", "")
+
+
+@pytest.mark.parametrize("transfer", ["local", "import", "restore"])
+def test_sealing_a_repeated_fact_omits_its_later_message(repeated_fact_store, tmp_path, transfer):
+    storage = repeated_fact_store
+    if transfer != "local":
+        backup = export_bundle(storage)
+        storage = tmp_path / transfer
+        if transfer == "restore":
+            storage.mkdir()
+            (storage / "skink-origin").write_text(backup["origin"])
+        import_bundle(backup, storage)
+    before = export_bundle(storage)
+    assert sorted(obj["body"] for obj in before["memories"]) == sorted([DOG, DIET])
+    assert _export(storage)[DIET]["skink.milamem"]["raw"]["content"] == MESSAGE
+    _seal(storage, DOG)
+    after = export_bundle(storage)
+    assert [obj["body"] for obj in after["memories"]] == [DIET]
+    assert "Biscuit" not in json.dumps(after)
+
+
+CHANGED = "forgotten_or_changed"
+WAFFLE = "The user's dog is called Waffle."
+
+
+def _canonical(storage: Path) -> list[dict]:
+    return json.loads((storage / "canonical.json").read_text())["records"]
+
+
+def _saved_before(storage: Path) -> None:
+    """The store as the last release wrote it: no note of repeats."""
+    path = storage / "canonical.json"
+    held = json.loads(path.read_text())
+    for record in held["records"]:
+        del record["metadata"][keep.SOURCES_META_KEY]
+    path.write_text(json.dumps(held))
+
+
+def _change(storage: Path, change: str) -> None:
+    listed = MemoryList(storage)
+    [dog] = [m for m in listed.list()["memories"] if m["content"] == DOG]
+    if change == "forget":
+        assert listed.forget(dog["id"]) == {"forgotten": True}
+    else:
+        assert listed.edit(dog["id"], WAFFLE, USER_TURN)["memory"]["content"] == WAFFLE
+
+
+def test_a_fact_notes_each_message_it_came_from_and_no_words(repeated_fact_store):
+    raw = {r["content"]: r["id"] for r in json.loads((repeated_fact_store / "raw.json").read_text())["records"]}
+    noted = {r["content"]: r["metadata"][keep.SOURCES_META_KEY] for r in _canonical(repeated_fact_store)}
+    assert noted == {DOG: [raw["My dog is named Biscuit."], raw[MESSAGE]], DIET: [raw[MESSAGE]]}
+
+
+@pytest.mark.parametrize("transfer", ["local", "import", "restore"])
+@pytest.mark.parametrize("change", ["forget", "edit"])
+def test_a_backup_marks_a_message_with_forgotten_or_changed_words(repeated_fact_store, tmp_path, change, transfer):
+    storage = repeated_fact_store
+    assert CHANGED not in json.dumps(export_bundle(storage))
+    _change(storage, change)
+    if transfer != "local":
+        backup = export_bundle(storage)
+        storage = tmp_path / transfer
+        if transfer == "restore":
+            storage.mkdir()
+            (storage / "skink-origin").write_text(backup["origin"])
+        import_bundle(backup, storage)
+        hits = _handle_recall(_memory(storage), {"query": "vegetarian", "top_k": 10, "with_source": True})["memories"]
+        assert all("Biscuit" not in hit.get("source", "") for hit in hits)
+    held = _export(storage)[DIET]["skink.milamem"]
+    assert held["raw"]["content"] == MESSAGE
+    assert held["source_contains"] == CHANGED
+
+
+def test_undoing_forget_takes_the_mark_off_the_message(repeated_fact_store):
+    listed = MemoryList(repeated_fact_store)
+    [dog] = [m for m in listed.list()["memories"] if m["content"] == DOG]
+    listed.forget(dog["id"])
+    assert listed.restore(dog["id"])["memory"]["content"] == DOG
+    hits = _handle_recall(_memory(repeated_fact_store), {"query": "vegetarian", "top_k": 10, "with_source": True})["memories"]
+    assert [hit.get("source") for hit in hits if hit["content"] == DIET] == [MESSAGE]
+    assert CHANGED not in json.dumps(export_bundle(repeated_fact_store))
+
+
+@pytest.mark.parametrize("change", ["forget", "edit", "seal"])
+def test_a_fact_saved_before_repeats_were_noted_keeps_its_message_back(repeated_fact_store, change):
+    """Nobody can say what else the message held, so any change counts."""
+    storage = repeated_fact_store
+    _saved_before(storage)
+    assert _export(storage)[DIET]["skink.milamem"]["raw"]["content"] == MESSAGE
+    if change == "seal":
+        _seal(storage, DOG)
+        assert "Biscuit" not in json.dumps(export_bundle(storage))
+    else:
+        _change(storage, change)
+        assert _export(storage)[DIET]["skink.milamem"]["source_contains"] == CHANGED
+    hits = _handle_recall(_memory(storage), {"query": "vegetarian", "top_k": 10, "with_source": True})["memories"]
+    assert all("Biscuit" not in hit.get("source", "") for hit in hits)
+
+
+@pytest.mark.parametrize("noted", [True, False], ids=["noted", "saved_before"])
+def test_sealing_a_fact_omits_a_message_that_only_repeated_it(tmp_path, monkeypatch, noted):
+    first, again = "My dog is named Biscuit.", "Biscuit is what my dog is called."
+
+    def judged(**kwargs):
+        reply = json.dumps({"keep": True, "facts": [DOG]})
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=reply))])
+
+    monkeypatch.setattr(keep, "completion", judged)
+    storage = tmp_path / "only"
+    memory = build_memory_system("milamem", storage_dir=storage, llm="client", embedding="st:all-MiniLM-L6-v2")
+    for minute, said in enumerate([first, again]):
+        memory.retain(said, metadata={PROVENANCE_META_KEY: {**USER_TURN, "at": f"2026-12-06T10:0{minute}:00Z"}})
+    if not noted:
+        _saved_before(storage)
+    assert again in json.dumps(export_bundle(storage))
+    _seal(storage, DOG)
+    assert "Biscuit" not in json.dumps(export_bundle(storage))
+
+
+def _say(storage: Path, monkeypatch, said: dict[str, list[str]]) -> None:
+    """Types each message in turn; the scripted model finds those facts in it."""
+    def judged(**kwargs):
+        asked = json.dumps(kwargs, default=str)
+        facts = next(facts for message, facts in said.items() if message in asked)
+        reply = json.dumps({"keep": bool(facts), "facts": facts})
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=reply))])
+
+    monkeypatch.setattr(keep, "completion", judged)
+    monkeypatch.setattr(
+        same_thing, "judge_same_thing",
+        lambda model, new, earlier: [i for i, content in enumerate(earlier) if "Biscuit" in new and "Biscuit" in content],
+    )
+    memory = build_memory_system("milamem", storage_dir=storage, llm="client", embedding="st:all-MiniLM-L6-v2")
+    for minute, message in enumerate(said):
+        memory.retain(message, metadata={PROVENANCE_META_KEY: {**USER_TURN, "at": f"2026-12-06T10:0{minute}:00Z"}})
+
+
+@pytest.mark.parametrize("change", ["forget", "edit", "seal"])
+def test_a_question_that_was_not_kept_is_marked_or_left_out(tmp_path, monkeypatch, change):
+    storage, question = tmp_path / "question", "What was my dog Biscuit like last week?"
+    _say(storage, monkeypatch, {"My dog is named Biscuit.": [DOG], question: []})
+    [asked] = [item for item in export_bundle(storage)["skink.raw_log"] if item["content"] == question]
+    assert "source_contains" not in asked
+    if change == "seal":
+        _seal(storage, DOG)
+        assert "Biscuit" not in json.dumps(export_bundle(storage))
+        return
+    _change(storage, change)
+    [asked] = [item for item in export_bundle(storage)["skink.raw_log"] if item["content"] == question]
+    assert asked["source_contains"] == CHANGED
+
+
+CAT, ASKED = "The user has a cat.", "The user asked to forget that their dog is called Biscuit."
+REQUEST = "Forget that my dog is called Biscuit. I have a cat."
+
+
+@pytest.fixture
+def asked_to_forget(tmp_path, monkeypatch) -> Path:
+    """One message asks to forget a fact, and says something new."""
+    storage = tmp_path / "asked"
+    _say(storage, monkeypatch, {"My dog is named Biscuit.": [DOG], REQUEST: [ASKED, CAT]})
+    assert [r["content"] for r in _canonical(storage) if "skink/forgotten" in r["metadata"]] == [DOG]
+    return storage
+
+
+def _cat_source(storage: Path) -> str | None:
+    hits = _handle_recall(_memory(storage), {"query": "cat", "top_k": 10, "with_source": True})["memories"]
+    [cat] = [hit for hit in hits if hit["content"] == CAT]
+    return cat.get("source")
+
+
+@pytest.mark.parametrize("transfer", ["local", "import", "restore"])
+def test_the_message_that_asked_to_forget_is_kept_back(asked_to_forget, tmp_path, transfer):
+    storage = asked_to_forget
+    if transfer != "local":
+        backup = export_bundle(storage)
+        # As the last release wrote it: the link must do, without the mark.
+        for obj in backup["memories"]:
+            obj["skink.milamem"].pop("source_contains", None)
+        storage = tmp_path / transfer
+        if transfer == "restore":
+            storage.mkdir()
+            (storage / "skink-origin").write_text(backup["origin"])
+        import_bundle(backup, storage)
+    assert _cat_source(storage) is None
+    held = _export(storage)[CAT]["skink.milamem"]
+    assert (held["raw"]["content"], held["source_contains"]) == (REQUEST, CHANGED)
+    _seal(storage, DOG)
+    assert _cat_source(storage) is None
+    exported = _export(storage)
+    assert "Biscuit" not in json.dumps(exported[CAT])
+    assert exported[ASKED]["skink.milamem"]["raw"] is None
+
+
+def test_an_older_copy_doesnt_bring_back_the_message_that_asked(asked_to_forget, tmp_path):
+    older = export_bundle(asked_to_forget)
+    _seal(asked_to_forget, DOG)
+    copy = tmp_path / "copy"
+    import_bundle({**export_bundle(asked_to_forget), "memories": []}, copy)  # only the tombstone
+    import_bundle(older, copy)
+    assert "Biscuit" not in json.dumps(_export(copy)[CAT])
+
+
+def test_undoing_forget_brings_back_the_message_that_asked(asked_to_forget):
+    [dog] = [r["id"] for r in _canonical(asked_to_forget) if r["content"] == DOG]
+    assert MemoryList(asked_to_forget).restore(dog)["memory"]["content"] == DOG
+    assert _cat_source(asked_to_forget) == REQUEST
+    assert CHANGED not in json.dumps(export_bundle(asked_to_forget))
+
+
+def test_an_unrelated_message_stays_when_repeats_were_noted(store):
+    _change(store, "forget")
+    hits = _handle_recall(_memory(store), {"query": "chess", "top_k": 10, "with_source": True})["memories"]
+    assert [hit.get("source") for hit in hits if hit["content"] == CHESS] == ["I play chess."]
+    assert "source_contains" not in _export(store)[CHESS]["skink.milamem"]
+
+
+def test_recall_makes_no_store_name(repeated_fact_store):
+    _handle_recall(_memory(repeated_fact_store), {"query": "vegetarian", "top_k": 10, "with_source": True})
+    assert not (repeated_fact_store / "skink-origin").exists()
 
 
 def test_raw_log_after_two_imports(store, tmp_path):

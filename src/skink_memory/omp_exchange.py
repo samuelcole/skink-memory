@@ -35,7 +35,7 @@ import uuid
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, NamedTuple
 
 from skink_memory.engine.design.storage_type.canonical_projection import (
     CanonicalMemoryProvenance,
@@ -48,8 +48,9 @@ from skink_memory.engine.design.storage_type.repository import (
     save_canonical_store,
     save_raw_store,
 )
-from skink_memory.engine.forgotten import FORGOTTEN_META_KEY, MATCHED_FORGET, is_marked, is_request
-from skink_memory.engine.keep import DERIVED_FROM_META_KEY
+from skink_memory.engine.forgotten import FORGOTTEN_META_KEY, MATCHED_FORGET, is_list_receipt, is_marked, is_request
+from skink_memory.engine.keep import DERIVED_FROM_META_KEY, SOURCES_META_KEY
+from skink_memory.engine.same_thing import NEWS_ABOUT_META_KEY
 
 from skink_memory.agent_maps import AgentMapStore, SiteToolStore
 from skink_memory.backends import DEFAULT_EMBEDDING, build_memory_system
@@ -70,6 +71,9 @@ LOCAL_STATE_KEY = "skink.local"
 FORGOTTEN_KEY = "skink.forgotten"
 # What the engine holds beside a memory's words, with the message it came from.
 ENGINE_KEY = "skink.milamem"
+# In there, or on a raw log entry: that message may hold what was forgotten.
+CONTAINS_KEY = "source_contains"
+CHANGED = "forgotten_or_changed"
 ORIGIN_FILE = "skink-origin"
 TEXT_MEDIA_TYPES = ("text/plain", "text/markdown")
 MAX_BODY_CHARS = 4000
@@ -93,6 +97,12 @@ def store_origin(storage_dir: Path) -> str:
     origin = f"skink:{uuid.uuid4()}"
     write_private(path, origin + "\n")
     return origin
+
+
+def known_origin(storage_dir: Path) -> str:
+    """`store_origin`, without naming a store that has none yet."""
+    path = storage_dir / ORIGIN_FILE
+    return path.read_text(encoding="utf-8").strip() if path.exists() else ""
 
 
 def omp_identifier(record_id: str) -> str:
@@ -207,16 +217,24 @@ def _messages(obj: dict[str, Any]) -> set[str]:
     return _said_in(held.get("canonical"), held.get("raw")) if isinstance(held, dict) else set()
 
 
-def without_sealed_message(obj: dict[str, Any], origin: str, sealed: set[tuple[str, str]]) -> dict[str, Any]:
-    """The memory object, less its message if a sealed memory shares it."""
-    if not any((origin, text) in sealed for text in _messages(obj)):
+def without_message(obj: dict[str, Any], origin: str, messages: set[tuple[str, str]], why: str = "sealed") -> dict[str, Any]:
+    """The memory object, less its message if that is one of `messages`."""
+    if not any((origin, text) in messages for text in _messages(obj)):
         return obj
-    held = {**obj[ENGINE_KEY], "raw": None, "source_left_out": "sealed"}
+    held = {**obj[ENGINE_KEY], "raw": None, "source_left_out": why}
+    held.pop(CONTAINS_KEY, None)
     canonical = held.get("canonical")
     if isinstance(canonical, dict) and isinstance(canonical.get("metadata"), dict):
         metadata = {k: v for k, v in canonical["metadata"].items() if k != DERIVED_FROM_META_KEY}
         held["canonical"] = {**canonical, "metadata": metadata}
     return {**obj, ENGINE_KEY: held}
+
+
+def _with_changed_mark(obj: dict[str, Any], origin: str, changed: set[tuple[str, str]]) -> dict[str, Any]:
+    """Forget can be undone, so the message stays, and says what it may hold."""
+    if not any((origin, text) in changed for text in _messages(obj)):
+        return obj
+    return {**obj, ENGINE_KEY: {**obj[ENGINE_KEY], CONTAINS_KEY: CHANGED}}
 
 
 def _shared_sources(obj: dict[str, Any]) -> set[tuple[str, str]]:
@@ -253,29 +271,206 @@ def _shared_messages(records, refs: set[tuple[str, str]]) -> set[tuple[str, str]
     return found
 
 
-def sealed_messages(raw_store, canonical_store, local_origin: str) -> set[tuple[str, str]]:
-    """(origin, text) of each sealed memory and of the messages it came from.
-    With the origin, because another store's tombstone doesn't reach ours."""
-    raw_by_id = {record.id: record for record in raw_store.records}
-    tombstones = _tombstone_index(canonical_store.records, local_origin)
+class Withheld(NamedTuple):
+    """Messages as (origin, text). With the origin, because another store's
+    tombstone doesn't reach ours."""
+
+    sealed: set[tuple[str, str]]  # a sealed memory came from it
+    changed: set[tuple[str, str]]  # a forgotten, edited or deleted one did
+
+
+def _sources(metadata: Any) -> list[str]:
+    noted = metadata.get(SOURCES_META_KEY) if isinstance(metadata, dict) else None
+    return [raw_id for raw_id in noted if isinstance(raw_id, str)] if isinstance(noted, list) else []
+
+
+def _folded(records: list[CanonicalMemoryRecord]) -> dict[str, list[CanonicalMemoryRecord]]:
+    """The other wordings each memory took the place of, by its id."""
+    found: dict[str, list[CanonicalMemoryRecord]] = {}
+    for record in records:
+        if record.superseded_by and record.consolidation_reason == "deduplicated":
+            found.setdefault(record.superseded_by, []).append(record)
+    return found
+
+
+def _wordings(record: CanonicalMemoryRecord, folded: dict[str, list[CanonicalMemoryRecord]]) -> list[CanonicalMemoryRecord]:
+    """The memory, and all it took the place of because they said the same."""
+    found, ids = [record], {record.id}
+    for wording in found:
+        for other in folded.get(wording.id, []):
+            if other.id not in ids:
+                ids.add(other.id)
+                found.append(other)
+    return found
+
+
+def _replaced_revisions(records: list[CanonicalMemoryRecord], local_origin: str) -> set[tuple[str, str, str]]:
+    """Identities of the revisions that an edit replaced, here or elsewhere."""
     found = set()
-    refs = set()
-    for record in canonical_store.records:
-        imported = record.metadata.get(OMP_META_KEY) or {}
-        refs.update(tuple(ref) for ref in imported.get("omitted_sources", []))
-        if not _sealed(record, local_origin, tombstones):
-            continue
+    for record in records:
+        origin, identifier, _ = _identity(record, local_origin)
+        revision = record.metadata.get(REVISION_META_KEY)
+        imported = record.metadata.get(OMP_META_KEY)
+        older = revision["parents"] if revision is not None else _older_revs(imported["object"]) if imported else ()
+        found |= {(origin, identifier, rev) for rev in older}
+    return found
+
+
+def _unnoted(record: CanonicalMemoryRecord, raw_by_id: dict[str, RawMemoryRecord], local_origin: str) -> set[tuple[str, str]]:
+    """The memory's message, if it was saved before a repeat was noted: it can
+    hold another memory's words without anything saying so."""
+    found = set()
+    if record.raw_source_id not in _sources(record.metadata):
         raw = raw_by_id.get(record.raw_source_id)
-        # A local judge can attach a new message to a matching imported fact.
-        # That message has local siblings even though the fact is foreign.
-        derived = _said_in({"metadata": record.metadata}, None)
-        found |= {(local_origin, text) for text in derived}
-        texts = derived | ({raw.content} if raw is not None else set())
+        texts = _said_in({"metadata": record.metadata}, {"content": raw.content} if raw is not None else None)
+        found |= {(local_origin, text) for text in texts if text != record.content}
+    imported = record.metadata.get(OMP_META_KEY)
+    if imported is not None:
+        obj = imported["object"]
+        held = obj.get(ENGINE_KEY)
+        raw, canonical = (held.get("raw"), held.get("canonical")) if isinstance(held, dict) else (None, None)
+        raw_id = raw.get("id") if isinstance(raw, dict) else None
+        if raw_id not in _sources(canonical.get("metadata") if isinstance(canonical, dict) else None):
+            found |= {(imported["origin"], text) for text in _messages(obj) if text != obj.get("body")}
+    return found
+
+
+def _held_canonical(record: CanonicalMemoryRecord) -> tuple[str, dict[str, Any]] | None:
+    """An imported memory's origin, and its record as that store held it."""
+    imported = record.metadata.get(OMP_META_KEY) or {}
+    held = (imported.get("object") or {}).get(ENGINE_KEY)
+    canonical = held.get("canonical") if isinstance(held, dict) else None
+    return (imported["origin"], canonical) if isinstance(canonical, dict) else None
+
+
+def _names(record: CanonicalMemoryRecord, local_origin: str) -> set[tuple[str, str]]:
+    """(origin, record id) a request can know the memory by."""
+    found, held = {(local_origin, record.id)}, _held_canonical(record)
+    if held is not None and isinstance(held[1].get("id"), str):
+        found.add((held[0], held[1]["id"]))
+    return found
+
+
+def _asks_about(record: CanonicalMemoryRecord, local_origin: str) -> set[tuple[str, str]]:
+    """The memories a request to forget names, as in `_names`."""
+    held = _held_canonical(record)
+    found = set()
+    for origin, metadata in ((local_origin, record.metadata), *([(held[0], held[1].get("metadata"))] if held else [])):
+        about = metadata.get(NEWS_ABOUT_META_KEY) if isinstance(metadata, dict) else None
+        found |= {(origin, i) for i in about if isinstance(i, str)} if isinstance(about, list) else set()
+    return found
+
+
+def withheld_messages(raw_store, canonical_store, local_origin: str) -> Withheld:
+    """The messages that hold the words of a memory that is sealed, or that the
+    person forgot, edited or deleted. Nothing says which of their words."""
+    records = canonical_store.records
+    raw_by_id = {record.id: record for record in raw_store.records}
+    tombstones = _tombstone_index(records, local_origin)
+    folded = _folded(records)
+    replaced = _replaced_revisions(records, local_origin)
+    sealed, changed = set(), set()
+    sealed_refs, changed_refs = set(), set()
+    # Where a seal may reach a message that nothing was noted about.
+    sealed_origins = set()
+    sealed_names, changed_names = set(), set()
+
+    def came_from(record: CanonicalMemoryRecord) -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
+        found, refs = {(_identity(record, local_origin)[0], record.content)}, set()
+        for wording in _wordings(record, folded):
+            origin = _identity(wording, local_origin)[0]
+            raw = raw_by_id.get(wording.raw_source_id)
+            # A message typed here can repeat an imported fact. It has local
+            # siblings even though the fact is foreign.
+            here = _said_in({"metadata": wording.metadata}, None)
+            here |= {raw_by_id[i].content for i in _sources(wording.metadata) if i in raw_by_id and i != wording.raw_source_id}
+            found |= {(local_origin, text) for text in here}
+            obj = (wording.metadata.get(OMP_META_KEY) or {}).get("object") or {}
+            texts = here | _messages(obj) | ({raw.content} if raw is not None else set())
+            found |= {(origin, text) for text in texts}
+            refs |= _shared_sources(obj)
+        return found, refs
+
+    for record in records:
+        imported = record.metadata.get(OMP_META_KEY) or {}
+        sealed_refs.update(tuple(ref) for ref in imported.get("omitted_sources", []))
+        origin, identifier, rev = _identity(record, local_origin)
+        if _tombstones_of(record):
+            sealed_origins.add(origin)
+        if record.metadata.get(TOMBSTONES_META_KEY):
+            sealed_origins.add(local_origin)
+        if _is_placeholder(record):
+            continue
         obj = imported.get("object") or {}
-        texts |= _messages(obj)
-        refs.update(_shared_sources(obj))
-        found |= {(_identity(record, local_origin)[0], text) for text in (record.content, *texts)}
-    return found | _shared_messages(canonical_store.records, refs)
+        if isinstance(obj.get(ENGINE_KEY), dict) and CONTAINS_KEY in obj[ENGINE_KEY]:
+            changed |= {(origin, text) for text in _messages(obj)}
+        if _sealed(record, local_origin, tombstones):
+            texts, refs = came_from(record)
+            sealed |= texts
+            sealed_refs |= refs
+            sealed_names |= set().union(*(_names(w, local_origin) for w in _wordings(record, folded)))
+        elif is_marked(record) or (
+            not is_request(record) and (record.status == "deleted" or (origin, identifier, rev) in replaced)
+        ):
+            texts, refs = came_from(record)
+            changed |= texts
+            changed_refs |= refs
+            changed_names |= set().union(*(_names(w, local_origin) for w in _wordings(record, folded)))
+    # The message that asked to forget a memory names it, and can say something
+    # else too. A request made in the list has no message.
+    for record in records:
+        if not is_request(record) or is_list_receipt(record):
+            continue
+        about = _asks_about(record, local_origin)
+        # Sealed elsewhere, the memory itself may never have come here.
+        if about & sealed_names or any((origin, omp_identifier(i)) in tombstones for origin, i in about):
+            texts, refs = came_from(record)
+            sealed |= texts
+            sealed_refs |= refs
+        elif about & changed_names:
+            texts, refs = came_from(record)
+            changed |= texts
+            changed_refs |= refs
+    sealed |= _shared_messages(records, sealed_refs)
+    changed |= _shared_messages(records, changed_refs)
+
+    if changed or sealed_origins:
+        unnoted = set().union(*(_unnoted(record, raw_by_id, local_origin) for record in records))
+        # A message nothing was kept from, such as a question, is in the raw log
+        # alone, and nobody looked at which memories it names.
+        used = {record.raw_source_id for record in records}
+        noted = {raw_id for record in records for raw_id in _sources(record.metadata)}
+        unnoted |= {
+            (local_origin, raw.content) for raw in raw_store.records
+            if raw.id not in used and raw.id not in noted and raw.metadata.get("record_type") != "delete_request"
+        }
+        sealed |= {message for message in unnoted if message[0] in sealed_origins}
+        changed |= unnoted
+    return Withheld(sealed, changed)
+
+
+def _noted_sources(wordings: list[CanonicalMemoryRecord], raw_by_id: dict[str, RawMemoryRecord], local_origin: str) -> set[tuple[str, str]]:
+    """(origin, raw id) of the messages a memory came from besides its own."""
+    found = set()
+    for record in wordings:
+        imported = record.metadata.get(OMP_META_KEY)
+        noted = {raw_id for raw_id in _sources(record.metadata) if raw_id in raw_by_id}
+        if imported is None:
+            noted.add(record.raw_source_id)
+        else:
+            noted.discard(record.raw_source_id)  # only holds the fact as it came
+            found |= _shared_sources(imported["object"])
+            held = imported["object"].get(ENGINE_KEY)
+            raw = held.get("raw") if isinstance(held, dict) else None
+            if isinstance(raw, dict) and isinstance(raw.get("id"), str):
+                found.add((imported["origin"], raw["id"]))
+        found |= {(local_origin, raw_id) for raw_id in noted}
+    own = wordings[0]
+    found.discard((local_origin, own.raw_source_id))
+    held = ((own.metadata.get(OMP_META_KEY) or {}).get("object") or {}).get(ENGINE_KEY)
+    if isinstance(held, dict) and isinstance(held.get("raw"), dict):
+        found.discard((own.metadata[OMP_META_KEY]["origin"], held["raw"].get("id")))
+    return found
 
 
 # Export
@@ -305,7 +500,8 @@ def export_bundle(storage_dir: Path, *, now: datetime | None = None) -> dict[str
         if REVISION_META_KEY in record.metadata
     }
     sealed_ids = {record.id for record in sealed}
-    sealed_text = sealed_messages(raw_store, canonical_store, origin)
+    sealed_text, changed_text = withheld_messages(raw_store, canonical_store, origin)
+    folded = _folded(records)
     # A fact deduplicated against an import still shares the new message
     # with local siblings. Link to their raw record, not a copy of its words.
     local_sources = {
@@ -324,9 +520,12 @@ def export_bundle(storage_dir: Path, *, now: datetime | None = None) -> dict[str
             for text in _said_in({"metadata": record.metadata}, None):
                 if text in local_sources:
                     obj = _with_shared_sources(obj, {(origin, local_sources[text])})
+        if sources := _noted_sources(_wordings(record, folded), raw_by_id, origin):
+            obj = _with_shared_sources(obj, sources)
         if identities[record.id] in parents_by_rev:
             obj["ancestors"] = _ancestors(identities[record.id], parents_by_rev)
-        memories.append(without_sealed_message(obj, identities[record.id][0], sealed_text))
+        obj = without_message(obj, identities[record.id][0], sealed_text)
+        memories.append(_with_changed_mark(obj, identities[record.id][0], changed_text))
     map_objects = [
         *export_maps(AgentMapStore(storage_dir), origin, PROTOCOL_VERSION),
         *export_maps(SiteToolStore(storage_dir), origin, PROTOCOL_VERSION),
@@ -346,6 +545,8 @@ def export_bundle(storage_dir: Path, *, now: datetime | None = None) -> dict[str
         # origin so they still match the memory after a second import.
         if record.metadata.get("record_type") == "delete_request":
             item = {**item, "origin": source}
+        elif (source, record.content) in changed_text:
+            item = {**item, CONTAINS_KEY: CHANGED}
         raw_log.append(item)
 
     revisions_per_memory: dict[tuple[str, str], int] = {}
@@ -952,7 +1153,7 @@ class _Importer:
             imported = record.metadata.get(OMP_META_KEY)
             if imported is None:
                 continue
-            obj = without_sealed_message(imported["object"], imported["origin"], self.omitted_text)
+            obj = without_message(imported["object"], imported["origin"], self.omitted_text)
             if obj is not imported["object"]:
                 imported = {**imported, "object": obj}
                 self.canonical_store.records[index] = record.model_copy(

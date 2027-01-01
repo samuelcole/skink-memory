@@ -162,7 +162,7 @@ def test_retain_lifecycle_appends_raw_and_canonical_records() -> None:
     assert len(runtime.saved_canonical) == 1
 
 
-def test_retain_lifecycle_appends_raw_for_duplicate_without_canonical_write() -> None:
+def test_retain_lifecycle_notes_a_duplicate_without_a_new_canonical_record() -> None:
     runtime = FakeRetainRuntime()
     lifecycle = RetainLifecycle(similarity_floor=0.5)
     lifecycle.run(runtime, "Alice lives in Paris.", {})
@@ -175,7 +175,10 @@ def test_retain_lifecycle_appends_raw_for_duplicate_without_canonical_write() ->
     assert len(runtime.raw_store.records) == 2
     assert len(runtime.canonical_store.records) == 1
     assert len(runtime.saved_raw) == 2
-    assert len(runtime.saved_canonical) == 1
+    # Skink: saved again, only to note the message that repeated it.
+    assert len(runtime.saved_canonical) == 2
+    [record] = runtime.canonical_store.records
+    assert record.metadata["skink/sources"] == [raw.id for raw in runtime.raw_store.records]
 
 
 def test_recall_lifecycle_excludes_inactive_records_and_preserves_scores() -> None:

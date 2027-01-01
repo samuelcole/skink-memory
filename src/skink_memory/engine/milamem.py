@@ -72,7 +72,7 @@ from .recall_strategies import (
 )
 from .temporal import parse_temporal_timestamp
 from .forgotten import for_recall
-from .keep import BROWSING_META_KEY, CHECKED_META_KEY, CHECKED_ONLY, RECALL_BROWSING, VISITS_META_KEY, KeepJudgeConfig
+from .keep import BROWSING_META_KEY, CHECKED_META_KEY, CHECKED_ONLY, RECALL_BROWSING, SOURCES_META_KEY, VISITS_META_KEY, KeepJudgeConfig
 
 STATE_SCHEMA_VERSION = 1
 
@@ -573,7 +573,14 @@ class MilaMemMemorySystem(BaseMemorySystem):
                 },
             )
 
-        results = [render_tool_memory_entry(entry) for entry in outcome.entries]
+        # Skink: which messages a memory came from is for the store alone.
+        entries = [
+            entry.model_copy(
+                update={"metadata": {k: v for k, v in entry.metadata.items() if k != SOURCES_META_KEY}}
+            )
+            for entry in outcome.entries
+        ]
+        results = [render_tool_memory_entry(entry) for entry in entries]
 
         output_bytes = self._memory_size_proxy(results)
         event_result = {
