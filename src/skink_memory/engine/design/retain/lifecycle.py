@@ -12,6 +12,7 @@ from ...keep import (
     CHECKED_ONLY,
     LATE,
     SAVING,
+    SOURCES_META_KEY,
     CUT,
     DERIVED_FROM_META_KEY,
     KeepJudgeConfig,
@@ -932,6 +933,7 @@ class RetainLifecycle:
                     unchecked.remove(record.id)
                     said_again = True
         still_forgotten: set[int] = set()
+        said_here = set(repeated_ids)
         if typed_by_user(raw_record.metadata):
             # And no longer forgotten, whoever said it first.
             again = [
@@ -948,6 +950,7 @@ class RetainLifecycle:
                 )
             ]
             said_again = bool(again)
+            said_here.update(record.id for record in again)
             since = [
                 record.id
                 for record in again
@@ -1001,6 +1004,14 @@ class RetainLifecycle:
                     )
                 except _NobodyCanTell:
                     return not_judged()
+        # Skink: this message holds their words too. It's left out with them
+        # once they're forgotten, whatever else it says.
+        for position, record in enumerate(canonical_store.records):
+            if record.id in said_here:
+                sources = [*(record.metadata.get(SOURCES_META_KEY) or []), raw_record.id]
+                canonical_store.records[position] = record.model_copy(
+                    update={"metadata": {**record.metadata, SOURCES_META_KEY: sources}}
+                )
         # On an unfinished mixed message, compare new wording with facts
         # already saved from that message, not merely with the nearest match.
         # Provenance alone isn't enough: the next extraction can find a fact
@@ -1015,7 +1026,8 @@ class RetainLifecycle:
             and not (dedup_enabled and runtime._is_duplicate(memory, known))
         ]
         if not projected:
-            if (typed and _mark_repeated(runtime, canonical_store, memories, raw_record.metadata)) or said_again:
+            marked = typed and _mark_repeated(runtime, canonical_store, memories, raw_record.metadata)
+            if marked or said_again or said_here:
                 # Not noted for the turn's ID yet: done again, this is the same.
                 runtime._save_canonical_store(canonical_store)
             return raw_only(
@@ -1044,9 +1056,10 @@ class RetainLifecycle:
                         },
                     }
                 )
+            metadata = {**canonical_record.metadata, SOURCES_META_KEY: [raw_record.id]}
             if checked:
-                metadata = {**canonical_record.metadata, CHECKED_META_KEY: True}
-                canonical_record = canonical_record.model_copy(update={"metadata": metadata})
+                metadata[CHECKED_META_KEY] = True
+            canonical_record = canonical_record.model_copy(update={"metadata": metadata})
             if newer_ids:
                 # Where it would be had it arrived in time.
                 place = 1 + max(

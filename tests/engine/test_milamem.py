@@ -109,7 +109,7 @@ def test_milamem_retain_writes_raw_and_canonical_records(
     assert raw_record["sequence"] == 1
     assert raw_record["status"] == "active"
     assert canonical_record["content"] == "Saved fact"
-    assert canonical_record["metadata"] == {"ts": 9}
+    assert canonical_record["metadata"] == {"ts": 9, "skink/sources": [raw_record["id"]]}
     assert canonical_record["sequence"] == 1
     assert canonical_record["memory_type"] == "observation"
 
