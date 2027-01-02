@@ -352,16 +352,19 @@ async def test_exports_do_not_have_it_and_imports_start_unknown(store, tmp_path_
     assert [r["content"] for r in other.records()] == [CAT] and other.lines() == []
 
 
-def _older_skink_saves(folder: Path) -> None:
+def _older_skink_saves(folder: Path, *names: str) -> None:
     """What Release 6 leaves: the same files without the field it doesn't know."""
-    for name in ("raw.json", "canonical.json"):
+    for name in names:
         data = json.loads((folder / name).read_text())
         del data["ai_history"]
         (folder / name).write_text(json.dumps(data, indent=2))
     ai_history._open.clear()
 
 
-async def test_an_older_skink_in_between_is_marked_once(store):
+@pytest.mark.parametrize(
+    "saved", [("raw.json",), ("canonical.json",), ("raw.json", "canonical.json")], ids=["a question", "a mark", "a memory"]
+)
+async def test_an_older_skink_in_between_is_marked_once(store, saved):
     async with store.open():
         await store.say(CAT, MAC)
     cat = store.id_of(CAT)
@@ -369,7 +372,7 @@ async def test_an_older_skink_in_between_is_marked_once(store):
     async with store.open():
         pass
     assert store.history(cat) == [("made", MAC)]  # no gap between two newer ones
-    _older_skink_saves(store.folder)
+    _older_skink_saves(store.folder, *saved)
     for _ in range(2):
         async with store.open():
             pass
