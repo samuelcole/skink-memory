@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from skink_memory.engine.ai_history import showing
 from skink_memory.engine import consolidation, model_calls, recall_strategies, same_thing
 from skink_memory.engine.consolidation import ConsolidationConfig, ConsolidationVerdict
 from skink_memory.engine.design.recall.lifecycle import _newest_lead, _same_thing_links
@@ -285,7 +286,8 @@ def test_an_answer_outside_the_list_is_ignored(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(
         model_calls, "_client_completer", lambda system, messages: json.dumps(answer)
     )
-    assert same_thing.judge_same_thing(model_calls.CLIENT_MODEL, "c", ["a", "b"]) == [1]
+    with showing(()):
+        assert same_thing.judge_same_thing(model_calls.CLIENT_MODEL, "c", ["a", "b"]) == [1]
 
 
 def test_the_correction_judge_is_told_forgetting_leaves_older_facts_true() -> None:

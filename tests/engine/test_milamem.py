@@ -294,9 +294,10 @@ def test_milamem_persists_envelope_not_bare_list(
 
     assert isinstance(raw_state, dict)
     assert isinstance(canonical_state, dict)
-    assert set(raw_state) == {"schema_version", "records"}
+    assert set(raw_state) == {"schema_version", "ai_history", "records"}
     assert set(canonical_state) == {
         "schema_version",
+        "ai_history",
         "records",
         "pending_consolidation_ids",
     }

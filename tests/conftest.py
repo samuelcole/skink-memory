@@ -35,6 +35,21 @@ def shared_hf_cache():
     os.environ["SENTENCE_TRANSFORMERS_HOME"] = str(HF_CACHE_DIR)
 
 
+@pytest.fixture(autouse=True)
+def every_question_says_what_it_shows(monkeypatch):
+    """The engine goes on when a question fails, so a new one that doesn't say
+    which memories it shows would only look unanswered. Here it fails the test."""
+    from skink_memory.engine import ai_history
+
+    missed = []
+    begin = ai_history.Undeclared.__init__
+    monkeypatch.setattr(
+        ai_history.Undeclared, "__init__", lambda self, *args: (missed.append(1), begin(self, *args))[1]
+    )
+    yield missed
+    assert not missed, "an AI was asked without ai_history.showing()"
+
+
 @asynccontextmanager
 async def mcp_client(
     *,

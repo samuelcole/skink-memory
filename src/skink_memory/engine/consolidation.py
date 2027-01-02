@@ -14,6 +14,7 @@ from skink_memory.engine.heams_api.api import BaseConsolidationConfig
 from pydantic import BaseModel, Field
 
 from . import model_calls, recall_strategies
+from .ai_history import showing
 from .design.storage_type import CanonicalMemoryRecord
 from .forgotten import stands_since
 from .recall_strategies import EmbeddingCache
@@ -348,12 +349,13 @@ def judge_cluster(
     # API refuses to run there at all and raises instead of completing —
     # same hazard as `embed_texts` in recall_strategies.py.
     recall_strategies._ensure_thread_event_loop()
-    response = model_calls.completion(
-        model=config.llm_model,
-        messages=messages,
-        response_format=ConsolidationVerdict,
-        allow_running_loop=True,
-    )
+    with showing(record.id for record in records):
+        response = model_calls.completion(
+            model=config.llm_model,
+            messages=messages,
+            response_format=ConsolidationVerdict,
+            allow_running_loop=True,
+        )
     content = response.choices[0].message.content
     return ConsolidationVerdict.model_validate_json(content)
 
@@ -380,12 +382,13 @@ def judge_anchor(
         },
     ]
     recall_strategies._ensure_thread_event_loop()
-    response = model_calls.completion(
-        model=config.llm_model,
-        messages=messages,
-        response_format=AnchorVerdict,
-        allow_running_loop=True,
-    )
+    with showing(record.id for record in (anchor, *candidates)):
+        response = model_calls.completion(
+            model=config.llm_model,
+            messages=messages,
+            response_format=AnchorVerdict,
+            allow_running_loop=True,
+        )
     return AnchorVerdict.model_validate_json(response.choices[0].message.content)
 
 

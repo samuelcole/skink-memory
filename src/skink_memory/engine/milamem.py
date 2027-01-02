@@ -70,8 +70,10 @@ from .recall_strategies import (
     RecallStrategyKind,
     build_recall_strategy,
 )
+from .ai_history import history_in
 from .temporal import parse_temporal_timestamp
 from .forgotten import for_recall
+from .keep import ID_META_KEY, WITH_IDS
 from .keep import BROWSING_META_KEY, CHECKED_META_KEY, CHECKED_ONLY, RECALL_BROWSING, SOURCES_META_KEY, VISITS_META_KEY, KeepJudgeConfig
 
 STATE_SCHEMA_VERSION = 1
@@ -263,8 +265,9 @@ class MilaMemMemorySystem(BaseMemorySystem):
             query_planner=self._delete_query_planner,
         )
         # Refuse a store that can't be read now, not at the first save.
-        self._load_raw_store()
-        self._load_canonical_store()
+        raw_store = self._load_raw_store()
+        self.ai_history = history_in(Path(self.config.canonical_store_path).parent)
+        self.ai_history.opened(raw_store, self._load_canonical_store())
 
     def prime_memory_entries(self, entries: list[MemoryEntry]) -> None:
         for entry in entries:
@@ -448,7 +451,9 @@ class MilaMemMemorySystem(BaseMemorySystem):
         save_raw_store(self.config.raw_store_path, raw_store)
 
     def _save_canonical_store(self, canonical_store: CanonicalMemoryStoreState) -> None:
+        self.ai_history.saving(canonical_store)
         save_canonical_store(self.config.canonical_store_path, canonical_store)
+        self.ai_history.saved(canonical_store)
 
     def maintain(self) -> None:
         config = self.config.consolidation
@@ -543,12 +548,16 @@ class MilaMemMemorySystem(BaseMemorySystem):
         # Skink: the app answers after this and saves later, which needs the
         # log. If it can't be read, the answer mustn't promise to remember.
         self._load_raw_store()
+        records = self._load_canonical_store().records
+        if WITH_IDS.get():
+            for record in records:  # read for this call alone, and never saved
+                record.metadata[ID_META_KEY] = record.id
         outcome = self._recall_lifecycle.run(
             self,
             query,
             [
                 record
-                for record in for_recall(self._load_canonical_store().records)
+                for record in for_recall(records)
                 # A single stay belongs in Settings, not in the model's choices.
                 if VISITS_META_KEY not in record.metadata or len(record.metadata[VISITS_META_KEY]) >= 2
                 # Skink: an online model is given only these.

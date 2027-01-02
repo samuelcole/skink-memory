@@ -88,6 +88,7 @@ def load_raw_store(path: str, *, schema_version: int) -> RawMemoryStoreState:
         raw = {"records": raw}
     return RawMemoryStoreState(
         schema_version=_read_schema_version(path, raw, schema_version),
+        ai_history=raw.get("ai_history") is True,
         records=_read_records(path, raw.get("records"), RawMemoryRecord),
     )
 
@@ -106,6 +107,7 @@ def load_canonical_store(
         raise StoreUnreadable(path, "it has an invalid list of pending memories")
     return CanonicalMemoryStoreState(
         schema_version=version,
+        ai_history=raw.get("ai_history") is True,
         records=_read_records(path, raw.get("records"), CanonicalMemoryRecord),
         pending_consolidation_ids=pending_consolidation_ids,
     )
@@ -128,7 +130,7 @@ def save_store(
         ) as handle:
             temporary_path = handle.name
             tighten_file(Path(temporary_path))
-            json.dump(state.model_dump(), handle, indent=2)
+            json.dump({**state.model_dump(), "ai_history": True}, handle, indent=2)
             handle.flush()
             os.fsync(handle.fileno())
         with _file_in_use:

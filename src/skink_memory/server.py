@@ -14,6 +14,7 @@ import anyio.lowlevel
 import mcp.server.lowlevel
 import mcp.server.stdio
 import mcp.types as types
+from skink_memory.engine.ai_history import AI_META_KEY, ASKING, Asking, history_in, valid_ai
 from skink_memory.engine.heams_api.api import BaseMemorySystem
 from skink_memory.engine.forgotten import FORGOTTEN_META_KEY, MATCHED_FORGET
 from skink_memory.engine.design.retain.lifecycle import (
@@ -29,6 +30,8 @@ from skink_memory.engine.keep import (
     RECALL_BROWSING,
     CHECKED_META_KEY,
     CHECKED_ONLY,
+    ID_META_KEY,
+    WITH_IDS,
     LATE,
     DERIVED_FROM_META_KEY,
     KeepJudgeConfig,
@@ -114,6 +117,7 @@ TOOLS = [
                     "message, that message as the user typed it.",
                 },
                 "checked_only": _CHECKED_ONLY,
+                "with_ids": {"type": "boolean", "description": "Also return each memory's ID."},
             },
             "required": ["query"],
             "additionalProperties": False,
@@ -215,6 +219,17 @@ LIST_TOOLS = [
     ),
 ]
 
+# For the app only: no AI says what it was shown, or is told.
+SEEN_TOOL = _app_tool(
+    "memory_seen",
+    "Note that the AI in `_meta` is about to be sent these memories, or a chat that used them.",
+    {
+        "ids": {"type": "array", "items": _MEMORY_ID, "minItems": 1, "maxItems": 1000},
+        "kind": {"type": "string", "enum": ["seen", "chat"]},
+    },
+    optional=("kind",),
+)
+
 TOOL_NAMES = tuple(tool.name for tool in TOOLS)
 
 
@@ -247,6 +262,8 @@ def _parse_rendered_entry(rendered: str, *, with_source: bool = False) -> dict[s
         entry["matched_forget"] = True
     if CHECKED_META_KEY in metadata:
         entry["checked"] = True
+    if ID_META_KEY in metadata:
+        entry["id"] = metadata[ID_META_KEY]
     return entry
 
 
@@ -272,6 +289,7 @@ def build_server(
     tools = SiteToolStore(maps.dir.parent)
     listed = MemoryList(maps.dir.parent)
     turns = Turns(maps.dir.parent, memory)
+    history = history_in(maps.dir.parent)
     # The engine runs off the event loop, so its sampling requests to the client
     # can go out and come back mid-call. Writes take turns; recall doesn't wait
     # for them, since every operation reloads the stores and saves atomically,
@@ -305,7 +323,7 @@ def build_server(
 
     @server.list_tools()
     async def list_tools() -> list[types.Tool]:
-        return TOOLS + MAP_TOOLS + LIST_TOOLS
+        return [*TOOLS, *MAP_TOOLS, *LIST_TOOLS, SEEN_TOOL]
 
     @server.call_tool()
     async def call_tool(name: str, arguments: dict[str, Any]):
@@ -325,6 +343,8 @@ def build_server(
         RECALL_BROWSING.set(name == "recall" and browsing)
         CHECKED_ONLY.set(arguments.get("checked_only") is True)
         LATE.set(arguments.get("late") is True)
+        WITH_IDS.set(arguments.get("with_ids") is True)
+        ASKING.set(Asking(valid_ai(((meta.model_extra or {}) if meta is not None else {}).get(AI_META_KEY))))
         if name == "retain":
             provenance, reason = _retain_provenance(server)
             if reason is not None:
@@ -388,6 +408,10 @@ def build_server(
         if name == "recall":
             async with recalls:
                 return await _in_thread(lambda: _handle_recall(memory, arguments))
+        if name == "memory_seen":
+            # Like recall, it never waits for a save: a chat is waiting for it.
+            asking, kind = ASKING.get(), arguments.get("kind", "seen")
+            return {"noted": await _in_thread(lambda: history.note(arguments["ids"], kind, asking.ai))}
         if name == "delete":
             return {"result": await write(lambda: memory.delete(arguments["query"]), did=time.time())}
         if name == "consolidate":

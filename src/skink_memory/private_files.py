@@ -20,10 +20,13 @@ import sys
 import tempfile
 from pathlib import Path
 
+if os.name != "nt":
+    import fcntl
+
 _FOR_OTHERS = 0o077
 # What agent_maps.py calls its files, and did call its temporary ones.
 _MAP_FILE = re.compile(r"[0-9a-f]{32}\.(json|tmp)|\.[0-9a-f]{32}\.json\.[a-z0-9_]{8}\.tmp")
-_STORE_FILES = ("raw.json", "canonical.json", "canonical.embeddings.json", "skink-origin", "omp-idempotency.json", "turns.json", "writer.lock")
+_STORE_FILES = ("raw.json", "canonical.json", "canonical.embeddings.json", "skink-origin", "omp-idempotency.json", "turns.json", "ai-history.jsonl", "writer.lock")
 _TEMP = re.compile(r"\.(.+)\.[a-z0-9_]{8}\.tmp")
 
 
@@ -53,19 +56,34 @@ def write_private(path: Path, data: str | bytes, *, sync: bool = False) -> None:
             handle.write(data.encode("utf-8") if isinstance(data, str) else data)
             if sync:
                 handle.flush()
-                os.fsync(handle.fileno())
+                _to_disk(handle.fileno())
         os.replace(temporary, path)
     except BaseException:
         os.unlink(temporary)
         raise
 
 
-def append_private(path: Path, text: str) -> None:
+def _to_disk(file: int) -> None:
+    """On a Mac, fsync alone leaves it in the disk's own memory."""
+    if sys.platform == "darwin":
+        try:
+            fcntl.fcntl(file, fcntl.F_FULLFSYNC)
+            return
+        except OSError:
+            pass  # a network disk may not know it
+    os.fsync(file)
+
+
+def append_private(path: Path, text: str, *, sync: bool = False) -> None:
+    """`sync`: as in `write_private`."""
     private_dir(path.parent)
     path = path.resolve()  # through a link, the words end up there
     with open(path, "a", encoding="utf-8", opener=lambda name, flags: os.open(name, flags, 0o600)) as handle:
         tighten_file(path)
         handle.write(text)
+        if sync:
+            handle.flush()
+            _to_disk(handle.fileno())
 
 
 def open_storage(storage: Path) -> None:
@@ -117,7 +135,7 @@ def discard_interrupted_writes(storage: Path) -> None:
     replacements can still hold words even after a later successful write."""
     for path in storage.iterdir():
         temporary = _TEMP.fullmatch(path.name)
-        if temporary and temporary[1] in ("raw.json", "canonical.json", "canonical.embeddings.json"):
+        if temporary and temporary[1] in ("raw.json", "canonical.json", "canonical.embeddings.json", "ai-history.jsonl"):
             if stat.S_ISREG(path.lstat().st_mode):
                 path.unlink()
 

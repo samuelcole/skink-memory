@@ -8,6 +8,7 @@ from typing import Any, cast
 from any_llm.types.completion import ChatCompletionMessage, ParsedChatCompletion
 
 from .... import model_calls
+from ....ai_history import showing
 from ....recall_strategies import _ensure_thread_event_loop
 from ..config import DeleteStrategyConfig
 from ..models import DeleteQueryPlan
@@ -117,7 +118,8 @@ class LlmJudgeDeleteStrategy(BaseDeleteStrategy):
         ]
 
         try:
-            decision = request_delete_decision(selection_config.llm_model, messages)
+            with showing(alias_to_id.values()):
+                decision = request_delete_decision(selection_config.llm_model, messages)
         except Exception:  # noqa: BLE001 - all provider failures must fail closed
             return self._fail_closed("The deletion judge failed; nothing was selected.")
 
