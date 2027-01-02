@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 
 from skink_memory import omp_exchange as exchange
 from skink_memory.engine import forgotten
+from skink_memory.engine.ai_history import ASKING, history_in
 from skink_memory.engine.keep import (
     BROWSING_META_KEY, CHECKED_META_KEY, CHECKED_ONLY, DERIVED_FROM_META_KEY, VISITS_META_KEY,
 )
@@ -83,12 +84,19 @@ class MemoryList:
         # The new words can repeat the old ones, so an online model isn't asked
         # about them when the old ones were never checked. Saved either way.
         may_ask = CHECKED_META_KEY in old.metadata or not CHECKED_ONLY.get()
+        # Whoever had the old words had much the same. Before the question: it
+        # shows an AI the new ones.
+        new_id = uuid.uuid4().hex
+        history = history_in(self.storage_dir)
+        history.copy(old.id, new_id)
+        asking = ASKING.get()
+        if may_ask and asking is not None:
+            history.note([new_id], "seen", asking.ai, new=True)
         checked = {CHECKED_META_KEY: True} if may_ask and tells_no_secret(content) else {}
         origin, identifier, rev = exchange._identity(old, store.origin)
         # Now the person's own words, whoever wrote the memory. It stays news
         # about whatever the old wording was news about.
         kept = {NEWS_ABOUT_META_KEY: old.metadata[NEWS_ABOUT_META_KEY]} if NEWS_ABOUT_META_KEY in old.metadata else {}
-        new_id = uuid.uuid4().hex
         store.append(
             new_id,
             content,

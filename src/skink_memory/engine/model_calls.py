@@ -24,6 +24,7 @@ from contextvars import ContextVar
 from types import SimpleNamespace
 from typing import Any, TypeVar
 
+from skink_memory.engine import ai_history
 from skink_memory.engine.heams_api.api import UsageCounter
 
 _active_counter: ContextVar[UsageCounter | None] = ContextVar(
@@ -45,11 +46,12 @@ def counting(counter: UsageCounter) -> Iterator[None]:
 
 
 def counted(method: _Method) -> _Method:
-    """Count the model calls of a method on its system's `_usage` counter."""
+    """Count the model calls of a method on its system's `_usage` counter.
+    Skink: and note the memories they show in its `ai_history`."""
 
     @functools.wraps(method)
     def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
-        with counting(self._usage):
+        with counting(self._usage), ai_history.noting(getattr(self, "ai_history", None)):
             return method(self, *args, **kwargs)
 
     return wrapper  # type: ignore[return-value]
@@ -98,7 +100,7 @@ def _client_completion(kwargs: dict[str, Any]) -> Any:
             "Reply with only a JSON object that matches this JSON Schema, and nothing else:\n"
             + json.dumps(response_format.model_json_schema())
         )
-    text = completer("\n\n".join(system_parts), messages).strip()
+    text = ai_history.asked(lambda: completer("\n\n".join(system_parts), messages)).strip()
     parsed = None
     if response_format is not None:
         fenced = _FENCE.match(text)

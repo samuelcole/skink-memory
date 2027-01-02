@@ -3,7 +3,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Literal, NamedTuple, Protocol
 
-from ... import consolidation, forgotten, same_thing
+from ... import ai_history, consolidation, forgotten, same_thing
 from ...keep import (
     ASKED_TO_FORGET,
     BROWSING_META_KEY,
@@ -366,10 +366,11 @@ def _meet_what_came_since(
             about = perhaps
         elif not about:
             try:
-                about = hidden(request) or hidden(late) or bool(
-                    same_thing.judge_same_thing(model, request.content, fact)
-                    or (perhaps and same_thing.judge_same_name(model, request.content, fact))
-                )
+                with ai_history.showing((request.id, late.id)):
+                    about = hidden(request) or hidden(late) or bool(
+                        same_thing.judge_same_thing(model, request.content, fact)
+                        or (perhaps and same_thing.judge_same_name(model, request.content, fact))
+                    )
             except Exception:
                 about = must_keep
                 unanswered = True
@@ -442,10 +443,11 @@ def _meet_what_came_since(
                     put(late.id, status="superseded", superseded_by=record.id, consolidation_reason=reason)
                     return
             # What was only restored since was said before: linked, `late` would lead it.
-            if said_at(record.metadata) >= typed and same_thing.judge_same_thing(
-                model, record.content, fact
-            ):
-                link(record)
+            with ai_history.showing((record.id, late.id)):
+                if said_at(record.metadata) >= typed and same_thing.judge_same_thing(
+                    model, record.content, fact
+                ):
+                    link(record)
         except Exception:
             # Fail open, as for any other memory: unlinked, both stay.
             return
@@ -560,11 +562,12 @@ class RetainLifecycle:
             ids = {record.id for record in alike}
             alike = [record for record in canonical_store.records if record.id in ids]
             try:
-                picked = same_thing.judge_same_thing(
-                    runtime.config.consolidation.llm_model,
-                    new.content,
-                    [record.content for record in alike],
-                )
+                with ai_history.showing((new.id, *(record.id for record in alike))):
+                    picked = same_thing.judge_same_thing(
+                        runtime.config.consolidation.llm_model,
+                        new.content,
+                        [record.content for record in alike],
+                    )
                 about |= {alike[i].id for i in picked}
             except Exception:
                 # Fail open, as above: unlinked, it ranks by its own score.
@@ -586,11 +589,12 @@ class RetainLifecycle:
         ][-same_thing.ASK_AT_MOST :]
         if ask and perhaps:
             try:
-                same = same_thing.judge_same_name(
-                    runtime.config.consolidation.llm_model,
-                    new.content,
-                    [record.content for record in perhaps],
-                )
+                with ai_history.showing((new.id, *(record.id for record in perhaps))):
+                    same = same_thing.judge_same_name(
+                        runtime.config.consolidation.llm_model,
+                        new.content,
+                        [record.content for record in perhaps],
+                    )
                 about |= {perhaps[i].id for i in same}
             except Exception:
                 ask = False  # left as they were: hidden, nobody would know why
@@ -1004,6 +1008,8 @@ class RetainLifecycle:
                     )
                 except _NobodyCanTell:
                     return not_judged()
+        if judged is not None and model_enabled:
+            ai_history.note_seen(said_here)  # in this message
         # Skink: this message holds their words too. It's left out with them
         # once they're forgotten, whatever else it says.
         for position, record in enumerate(canonical_store.records):

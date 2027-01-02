@@ -37,7 +37,7 @@ async def _put(session, body, origin=SHOP, **provenance):
 async def test_the_server_lists_the_map_tools_beside_the_memory_tools(tmp_path):
     async with mcp_client(backend="milamem", storage=tmp_path) as session:
         tools = {tool.name: tool for tool in (await session.list_tools()).tools}
-        assert MAP_TOOLS | LIST_TOOLS | {"retain", "recall", "delete", "consolidate"} == set(tools)
+        assert MAP_TOOLS | LIST_TOOLS | {"retain", "recall", "delete", "consolidate", "memory_seen"} == set(tools)
         for name in MAP_TOOLS | LIST_TOOLS:
             assert tools[name].inputSchema.get("additionalProperties") is False
 

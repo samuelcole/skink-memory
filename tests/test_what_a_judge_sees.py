@@ -207,12 +207,16 @@ def _only(*shown: str) -> dict[str, bool]:
     return {kind: kind in shown for kind in KINDS}
 
 
+# The AI asked once the store is filled.
+ASKED = {"connection": "otari", "model": "asked", "zeroRetention": "yes"}
+
+
 class _Jobs:
     """A server whose store has one memory of each kind, and all it sends a model."""
 
     def __init__(self, session, memory: MilaMemMemorySystem, sent: list, nearest: dict[str, str]) -> None:
         self.session, self.memory, self.sent, self.nearest = session, memory, sent, nearest
-        self.minute = 0
+        self.minute, self.filled = 0, False
 
     async def retain(self, content: str, *, online: bool = False, source: str = "user_turn") -> None:
         self.minute += 1
@@ -224,7 +228,8 @@ class _Jobs:
             "fragment": None,
         }
         saved = await self.session.call_tool(
-            "retain", {"content": content, "checked_only": online}, meta={"skink/provenance": provenance}
+            "retain", {"content": content, "checked_only": online},
+            meta={"skink/provenance": provenance} | ({"skink/ai": ASKED} if self.filled else {}),
         )
         assert saved.structuredContent == {"stored": True}
 
@@ -235,6 +240,11 @@ class _Jobs:
             before = asked.get(question, _only())
             asked[question] = {kind: before[kind] or words in text for kind, words in KINDS.items()}
         self.sent.clear()
+        # Every memory in a question is on the list of those its AI saw (SKK-861).
+        records = self.memory._load_canonical_store().records
+        noted = {r.content for r in records if any(e["ai"] == ASKED for e in self.memory.ai_history.of(r.id))}
+        in_any = {kind for kinds in asked.values() for kind, was in kinds.items() if was}
+        assert in_any == {kind for kind, words in KINDS.items() if words in noted}
         return asked
 
 
@@ -322,6 +332,7 @@ async def _store_of_each_kind(tmp_path, monkeypatch):
             "page": ("active", False, False, False, "observed"),
         }
         sent.clear()
+        jobs.filled = True
         yield jobs
 
 
@@ -361,7 +372,7 @@ async def test_kinds_shown_when_a_message_asks_to_forget(tmp_path, monkeypatch, 
 @ONLINE
 async def test_kinds_shown_when_deleting_by_description(tmp_path, monkeypatch, online):
     async with _store_of_each_kind(tmp_path, monkeypatch) as jobs:
-        await jobs.session.call_tool("delete", {"query": "my games with Karl", "checked_only": online})
+        await jobs.session.call_tool("delete", {"query": "my games with Karl", "checked_only": online}, meta={"skink/ai": ASKED})
 
         # An earlier request to forget is among them, for any AI.
         shown = _only("ordinary", "request") if online else _only("ordinary", "request", "unchecked", "page")
@@ -370,7 +381,7 @@ async def test_kinds_shown_when_deleting_by_description(tmp_path, monkeypatch, o
 
 async def test_kinds_shown_when_tidying_up(tmp_path, monkeypatch):
     async with _store_of_each_kind(tmp_path, monkeypatch) as jobs:
-        await jobs.session.call_tool("consolidate", {})
+        await jobs.session.call_tool("consolidate", {}, meta={"skink/ai": ASKED})
         assert jobs.shown() == {"ConsolidationVerdict": _only("ordinary", "unchecked", "page")}
 
 

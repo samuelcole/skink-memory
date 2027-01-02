@@ -7,6 +7,7 @@ from typing import Any, cast
 from any_llm.types.completion import ChatCompletionMessage, ParsedChatCompletion
 
 from .... import model_calls
+from ....ai_history import showing
 from ....recall_strategies import _ensure_thread_event_loop
 from ..config import DeletePlanningConfig
 from ..models import DeleteQueryPlan
@@ -68,7 +69,8 @@ class LlmDeleteQueryPlanner(BaseDeleteQueryPlanner):
             },
         ]
         try:
-            planned = request_delete_query_plan(self.config.llm_model, messages)
+            with showing(()):
+                planned = request_delete_query_plan(self.config.llm_model, messages)
         except Exception:
             return self._fail_closed(query, "Delete query planning failed.")
 

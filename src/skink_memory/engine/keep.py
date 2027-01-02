@@ -16,6 +16,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from .ai_history import showing
 from .model_calls import completion
 
 TYPED_BY_USER = "user_turn"
@@ -34,6 +35,9 @@ CHECKED_META_KEY = "skink/checked"
 # separate from checking for secrets, and never extends to a comparison.
 BROWSING_META_KEY = "skink/browsing"
 VISITS_META_KEY = "skink/visits"
+# Set for one recall: each memory comes with its ID, under this key.
+ID_META_KEY = "skink/id"
+WITH_IDS: ContextVar[bool] = ContextVar("with_ids", default=False)
 RECALL_BROWSING: ContextVar[bool] = ContextVar("recall_browsing", default=False)
 # Set for one call: the model is an online one.
 CHECKED_ONLY: ContextVar[bool] = ContextVar("checked_only", default=False)
@@ -286,14 +290,15 @@ def _holds(fact: str, secrets: list[str], rest: str) -> bool:
 def _verdict(content: str, config: KeepJudgeConfig) -> KeepVerdict:
     if config.llm_model is not None:
         try:
-            response = completion(
-                model=config.llm_model,
-                messages=[
-                    {"role": "system", "content": KEEP_SYSTEM_PROMPT},
-                    {"role": "user", "content": f"Message:\n{content}"},
-                ],
-                response_format=KeepVerdict,
-            )
+            with showing(()):
+                response = completion(
+                    model=config.llm_model,
+                    messages=[
+                        {"role": "system", "content": KEEP_SYSTEM_PROMPT},
+                        {"role": "user", "content": f"Message:\n{content}"},
+                    ],
+                    response_format=KeepVerdict,
+                )
             verdict = KeepVerdict.model_validate_json(response.choices[0].message.content)
             return verdict.model_copy(
                 update={"facts": _distinct(verdict.facts) if verdict.keep else []}

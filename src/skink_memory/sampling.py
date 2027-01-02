@@ -15,6 +15,7 @@ import concurrent.futures
 import mcp.types as types
 from mcp.server.session import ServerSession
 
+from skink_memory.engine.ai_history import AI_META_KEY, ASKING, valid_ai
 from skink_memory.engine.model_calls import ModelUnavailable
 
 # Longer than a slow provider's answer, shorter than the app's own wait.
@@ -43,10 +44,17 @@ class ClientModel:
             raise ModelUnavailable("asked from the event loop that would carry the request")
         future = asyncio.run_coroutine_threadsafe(_ask(session, system, messages), loop)
         try:
-            return future.result(timeout=self._timeout_s)
+            result = future.result(timeout=self._timeout_s)
         except concurrent.futures.TimeoutError as error:
             future.cancel()
             raise ModelUnavailable("the client's model didn't answer in time") from error
+        # The app names who answered only if it isn't who it said it would ask.
+        asking, served = ASKING.get(), valid_ai((result.meta or {}).get(AI_META_KEY))
+        if asking is not None and served is not None and served != asking.ai:
+            asking.served = served
+        if not isinstance(result.content, types.TextContent):
+            raise ModelUnavailable("the client's model answered without text")
+        return result.content.text
 
 
 def _running_loop() -> asyncio.AbstractEventLoop | None:
@@ -56,8 +64,8 @@ def _running_loop() -> asyncio.AbstractEventLoop | None:
         return None
 
 
-async def _ask(session: ServerSession, system: str, messages: list[dict[str, str]]) -> str:
-    result = await session.create_message(
+async def _ask(session: ServerSession, system: str, messages: list[dict[str, str]]) -> types.CreateMessageResult:
+    return await session.create_message(
         messages=[
             types.SamplingMessage(
                 role=message["role"],
@@ -68,6 +76,3 @@ async def _ask(session: ServerSession, system: str, messages: list[dict[str, str
         max_tokens=MAX_TOKENS,
         system_prompt=system or None,
     )
-    if not isinstance(result.content, types.TextContent):
-        raise ModelUnavailable("the client's model answered without text")
-    return result.content.text

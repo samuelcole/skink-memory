@@ -49,6 +49,7 @@ from skink_memory.engine.design.storage_type.repository import (
     save_raw_store,
 )
 from skink_memory.engine.forgotten import FORGOTTEN_META_KEY, MATCHED_FORGET, is_list_receipt, is_marked, is_request
+from skink_memory.engine.ai_history import history_in
 from skink_memory.engine.keep import DERIVED_FROM_META_KEY, SOURCES_META_KEY
 from skink_memory.engine.same_thing import NEWS_ABOUT_META_KEY
 
@@ -833,6 +834,7 @@ def import_bundle(
     now = now or datetime.now(timezone.utc)
     local_origin = store_origin(storage_dir)
     raw_store, canonical_store = _load(storage_dir)
+    history_in(storage_dir).opened(raw_store, canonical_store)
     map_store = AgentMapStore(storage_dir)
     tool_store = SiteToolStore(storage_dir)
     restoring_into_empty_store = (
@@ -860,8 +862,7 @@ def import_bundle(
     importer.queue_for_consolidation()
     importer.import_raw_log(manifest.get("skink.raw_log", []), bundle_origin)
 
-    save_raw_store(str(storage_dir / "raw.json"), raw_store)
-    save_canonical_store(str(storage_dir / "canonical.json"), canonical_store)
+    save_stores(storage_dir, raw_store, canonical_store)
     if any(record.content for record in importer.created):
         _warm_recall(storage_dir, embedding)
     return tombstone_receipt + receipt
@@ -1292,6 +1293,7 @@ def load_stores(storage_dir: Path):
 def save_stores(storage_dir: Path, raw_store, canonical_store) -> None:
     save_raw_store(str(storage_dir / "raw.json"), raw_store)
     save_canonical_store(str(storage_dir / "canonical.json"), canonical_store)
+    history_in(storage_dir).saved(canonical_store)
 
 
 def _load(storage_dir: Path):
