@@ -52,11 +52,9 @@ def run_serve(argv: list[str]) -> None:
     # Before taking the folder, because it can take a minute: a server whose app
     # is gone notices only after that, and the next would wait for it. All that's
     # read from the store is read after, since another may have written meanwhile.
-    load_model(storage_dir=args.storage, llm=args.llm, embedding=args.embedding)
+    config = load_model(storage_dir=args.storage, llm=args.llm, embedding=args.embedding)
     with only_writer(args.storage):
-        memory = build_memory_system(
-            args.backend, storage_dir=args.storage, llm=args.llm, embedding=args.embedding
-        )
+        memory = build_memory_system(args.backend, storage_dir=args.storage, config=config)
         if args.surface == "omp":
             asyncio.run(serve_omp_stdio(OmpRuntime(args.storage, memory)))
             return

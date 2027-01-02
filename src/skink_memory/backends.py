@@ -37,22 +37,21 @@ def engine_config(*, llm: str, embedding: str) -> MilaMemConfig:
     return override_milamem_models(MilaMemConfig(), llm=llm, embedding=embedding)
 
 
-def load_model(*, storage_dir: Path, llm: str, embedding: str) -> None:
+def load_model(*, storage_dir: Path, llm: str, embedding: str) -> MilaMemConfig:
     """The slow part of build_memory_system, which reads nothing from the store."""
     ensure_local_model_cache_env(storage_dir)
-    _warm_embedder(engine_config(llm=llm, embedding=embedding).recall_strategy.embed_model)
+    config = engine_config(llm=llm, embedding=embedding)
+    _warm_embedder(config.recall_strategy.embed_model)
+    return config
 
 
-def build_memory_system(
-    backend: str, *, storage_dir: Path, llm: str, embedding: str
-) -> BaseMemorySystem:
+def build_memory_system(backend: str, *, storage_dir: Path, config: MilaMemConfig | None = None, **model: str) -> BaseMemorySystem:
+    """Loads the model first, unless `config` is what load_model already returned."""
     if backend not in BACKENDS:
         raise ValueError(f"unknown backend {backend!r}; choose one of {BACKENDS}")
-    load_model(storage_dir=storage_dir, llm=llm, embedding=embedding)
-
     from skink_memory.engine.milamem import MilaMemMemorySystem
 
-    return MilaMemMemorySystem(config=engine_config(llm=llm, embedding=embedding), storage_dir=storage_dir)
+    return MilaMemMemorySystem(config=config or load_model(storage_dir=storage_dir, **model), storage_dir=storage_dir)
 
 
 _SENTENCE_TRANSFORMERS_PREFIX = "st:"
