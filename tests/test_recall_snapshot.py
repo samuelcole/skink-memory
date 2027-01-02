@@ -549,7 +549,10 @@ def test_the_lists_total_counts_every_current_memory_that_matches(tmp_path, word
         assert shown(query=gone) == ([], 0, False)
 
 
-# The real embedding model.
+# The real embedding model. These scores were measured on an Apple silicon Mac.
+# The service runs the model at reduced precision; at full precision each score
+# here moves by less than 0.001. MODEL_SCORE_TOLERANCE leaves room for another
+# computer's arithmetic, and is far smaller than any gap between neighbours.
 
 MODEL_FOUND = [
     ("I'm allergic to penicillin.", 0.7143821976992287, 0),
