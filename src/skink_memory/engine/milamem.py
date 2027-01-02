@@ -548,12 +548,16 @@ class MilaMemMemorySystem(BaseMemorySystem):
         # Skink: the app answers after this and saves later, which needs the
         # log. If it can't be read, the answer mustn't promise to remember.
         self._load_raw_store()
+        records = self._load_canonical_store().records
+        if WITH_IDS.get():
+            for record in records:  # read for this call alone, and never saved
+                record.metadata[ID_META_KEY] = record.id
         outcome = self._recall_lifecycle.run(
             self,
             query,
             [
-                record.model_copy(update={"metadata": {**record.metadata, ID_META_KEY: record.id}}) if WITH_IDS.get() else record
-                for record in for_recall(self._load_canonical_store().records)
+                record
+                for record in for_recall(records)
                 # A single stay belongs in Settings, not in the model's choices.
                 if VISITS_META_KEY not in record.metadata or len(record.metadata[VISITS_META_KEY]) >= 2
                 # Skink: an online model is given only these.
