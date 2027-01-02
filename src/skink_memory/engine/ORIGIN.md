@@ -15,11 +15,11 @@ It was copied from HEAMS commit `c09771f7978646e90580d974e90d92574eeba66e`:
 - Import paths: `heams_memory_milamem` became `skink_memory.engine`, and `heams.memory_systems` became `skink_memory.engine.heams_api`. The engine no longer imports `heams`, so the rest of HEAMS, its benchmark harness, isn't installed with Skink.
 - The package docstring in `__init__.py`.
 - `heams_api/__init__.py` is new and empty: HEAMS's own imports modules that weren't copied. The engine imports from `heams_api.api` and the other modules directly.
-- Entry-point group names in `heams_api/plugins.py` stay HEAMS's (`heams.memory_systems`, `heams.memory_wrappers`). They name HEAMS's plugin protocol, not a module, and nothing in skink-memory reads them.
 - `tests/test_factory.py` was left out: it tests HEAMS's plugin loader and benchmark configs, which aren't part of skink-memory.
 
 ## Changed since
 
+- `heams_api/plugins.py` and `plugin.py`: HEAMS's plugin catalog and loader were removed. The loader found plugins by entry point and listed two built-in systems that were never copied, so it couldn't run here, and nothing else used the catalog. `plugin.py`, which described the engine as a HEAMS plugin, went with them: skink-memory builds its engine directly (`skink_memory/backends.py`). The plugin descriptors stay. HEAMS's own loader still finds skink-memory through the entry point in `pyproject.toml`.
 - `model_calls.py`: a call for model `client` goes to a completer the server installs, which asks the app's model over MCP sampling (`skink_memory/sampling.py`). The reply's JSON schema goes in the system prompt, and the reply is checked with the engine's own models, since the app's model has no structured output.
 - `design/canonical_helpers.py`: a memory learned from a web page (`observed`, `inferred`) or overheard in a conversation (`conversation`) only supersedes one of the same kind, in retain and in consolidation.
 - `design/retain/lifecycle.py`: when the retain judge says an older memory wins a conflict against what the user just typed, both stay. During retain, a message's facts never displace each other: one that repeats a stored memory, or is folded into it, stays when another fact of the message replaces that memory. Repeating what a page or a conversation said stores it as the user's.

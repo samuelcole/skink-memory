@@ -45,8 +45,6 @@ def _import_parser() -> argparse.ArgumentParser:
 def run_serve(argv: list[str]) -> None:
     parser = _serve_parser()
     args = parser.parse_args(argv)
-    if args.surface == "omp" and args.backend != "milamem":
-        parser.error("--surface omp requires --backend milamem")
     if args.surface == "omp" and args.llm != NONE_LLM:
         parser.error("--surface omp takes --llm none: --llm client needs the heams surface's MCP session")
     # A store that can't be read is refused before the slow part, not after it.
